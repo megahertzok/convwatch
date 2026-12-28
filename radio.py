@@ -299,13 +299,13 @@ class Channel:
         ours = line.startswith("CW-")
         m = signaling.decode(line, conventional=time.time() > self.site)
         if m:
-            if m["sig"] == "trunked":
+            if m["sig"] == "trunked" and m["kind"] == "TSBK":
                 self.site = time.time() + 60
             self.log_frame(m)
         return ours
 
-    def wanted(self):
-        return not self.c["nac"] or self.nac == int(self.c["nac"], 16)
+    def wanted(self, m):
+        return m["kind"] == "CSBK" or not self.c["nac"] or self.nac == int(self.c["nac"], 16)
 
     def log_frame(self, m):
         now = time.time()
@@ -320,13 +320,13 @@ class Channel:
                 return
             if len(self.recent) > 300:
                 return  # noise or a trunked control channel; do not let it flood the disk
-            row = db.execute("""INSERT INTO frames(at,last,chan,kind,op,mfid,nac,crc,src,tgt,to_radio,sig,title,raw)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            row = db.execute("""INSERT INTO frames(at,last,chan,kind,op,mfid,nac,crc,src,tgt,to_radio,sig,title,raw,slot)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                              (now, now, self.id, m["kind"], m["op"], m["mfid"], m.get("nac", self.nac), int(m["crc"]), m["src"], m["tgt"],
-                              int(m["to_radio"]), m["sig"], m["title"], m["raw"])).lastrowid
+                              int(m["to_radio"]), m["sig"], m["title"], m["raw"], m.get("slot"))).lastrowid
             r = self.recent[m["key"]] = {"seen": now, "saved": now, "times": 1, "frame": row, "call": None}
-            if m["sig"] in signaling.CALL_LOG and self.wanted():
-                r["call"] = self.log_signal(m, now)
+            if m["sig"] in signaling.CALL_LOG and self.wanted(m):
+                r["call"] = self.log_signal(m, now, "DMR" if m["kind"] == "CSBK" else "P25")
         live.send({"t": "calls"})
 
     def flush(self, r):
@@ -338,10 +338,10 @@ class Channel:
 
     def log_signal(self, m, now, proto="P25"):
         alarm = m["sig"] == "emergency"
-        row = db.execute("""INSERT INTO calls(uid,start,end,src,tgt,kind,to_radio,sig,status,emergency,nac,freq,detail,proto,chan,tone)
-            VALUES(?,?,?,?,?,'signal',?,?,?,?,?,?,?,?,?,?)""",
+        row = db.execute("""INSERT INTO calls(uid,start,end,src,tgt,kind,to_radio,sig,status,emergency,nac,freq,detail,proto,chan,tone,slot)
+            VALUES(?,?,?,?,?,'signal',?,?,?,?,?,?,?,?,?,?,?)""",
                          (f"sig-{secrets.token_hex(8)}", int(now), int(now), m["src"], m["tgt"], int(m["to_radio"]), m["sig"], m["status"],
-                          int(alarm), self.nac if proto == "P25" else None, self.freq, m["title"], proto, self.id, m.get("tone")))
+                          int(alarm), self.nac if proto == "P25" else None, self.freq, m["title"], proto, self.id, m.get("tone"), m.get("slot")))
         if alarm:
             raise_alarm(self.id, m["src"], m["tgt"], int(now), False, "mdc" if proto == "Analog" else "radio")
         return row.lastrowid
@@ -669,6 +669,22 @@ apply_lock = threading.Lock()
 modem = mmdvm.Source(MODEM_PORT, on_modem, lambda text: [c.note(text) for c in list(running.values()) if c.r["source"] == "mmdvm"])
 
 
+def active(c):
+    return c["enabled"] and not (c["paused"] == -1 or c["paused"] > time.time())
+
+
+def pause_loop():
+    """Bring paused channels back when their time is up."""
+    was = None
+    while True:
+        with lock:
+            now = {c["id"] for c in settings["channels"] if active(c)}
+        if was is not None and now - was:
+            apply()
+        was = now
+        time.sleep(3)
+
+
 hold_until = 0  # while someone labels dongles, nothing else may open them
 
 
@@ -719,7 +735,7 @@ def apply(restart_all=False):
     with apply_lock:
         with lock:
             receivers = {r["id"]: dict(r) for r in settings["receivers"]}
-            chans = [dict(c) for c in settings["channels"] if c["enabled"] and c["receiver"] in receivers
+            chans = [dict(c) for c in settings["channels"] if active(c) and c["receiver"] in receivers
                      and not (held() and receivers[c["receiver"]]["source"] == "rtl")]
             scan = (settings["scan_hang"], settings["scan_priority"])
         want, share = {}, {}
@@ -728,7 +744,7 @@ def apply(restart_all=False):
             if r["source"] == "rtl" and len(cs) > 1:
                 share[r["id"]] = json.dumps([r, scan, [(c["id"], c["frequency_mhz"], c["priority"]) for c in cs]])
             for c in cs:
-                quiet = {k: v for k, v in c.items() if k not in ("name", "priority")}
+                quiet = {k: v for k, v in c.items() if k not in ("name", "priority", "paused")}
                 want[c["id"]] = json.dumps([quiet, r, r["id"] in share, share.get(r["id"])])
         gone = [i for i in running if restart_all or marks.get(i) != want.get(i)]
         loose = [r for r in scanners if restart_all or scanners[r][1] != share.get(r)]

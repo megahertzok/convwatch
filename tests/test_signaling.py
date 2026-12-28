@@ -97,6 +97,27 @@ class Signaling(unittest.TestCase):
         self.assertEqual(signaling.describe_mdc({"op": 0, "arg": 128, "unit": 0x1234})["sig"], "emergency")
 
 
+class Dmr(unittest.TestCase):
+    def test_private_alert_and_its_answer(self):
+        a = signaling.decode("CW-CSBK 1 9F1000000007D20007D1")
+        self.assertEqual((a["sig"], a["src"], a["tgt"], a["to_radio"], a["slot"]), ("page", 2001, 2002, True, 1))
+        b = signaling.decode("CW-CSBK 2 A01000000007D10007D2")
+        self.assertEqual((b["sig"], b["src"], b["tgt"]), ("ack", 2002, 2001))
+
+    def test_radio_check_names_who_asked(self):
+        a, b = signaling.decode("CW-CSBK 1 A41000000007D10007D2"), signaling.decode("CW-CSBK 1 A41000800007D10007D2")
+        self.assertEqual((a["title"], a["src"], a["tgt"]), ("Radio check", 2001, 2002))
+        self.assertEqual((b["title"], b["src"], b["tgt"]), ("Radio check answered", 2002, 2001))
+
+    def test_emergency(self):
+        a = signaling.decode("CW-CSBK 1 A71000000000640007D1")
+        self.assertEqual((a["sig"], a["src"], a["tgt"]), ("emergency", 2001, 100))
+
+    def test_repeater_chatter_is_not_a_call(self):
+        for raw in ("BE10C300000000000000", "BD10800200FFFF03082C", "81060405070C0D000002"):
+            self.assertNotIn(signaling.decode("CW-CSBK 1 " + raw)["sig"], signaling.CALL_LOG)
+
+
 class Planning(unittest.TestCase):
     def plan(self, *mhz):
         p = radio.plan([{"id": i, "frequency_mhz": f, "priority": False} for i, f in enumerate(mhz)])

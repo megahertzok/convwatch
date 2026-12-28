@@ -49,15 +49,18 @@ $('#tl-body').onclick = guard(async e => {
   if (i >= 0) return start(i);  // an empty spot plays whatever came next
 });
 $('#pb-zoom').oninput = drawTimeline; window.addEventListener('resize', () => { if (page === 'playback') drawTimeline(); });
+const MOST = 500, bundle = list => 'api/conversation?ids=' + list.slice(0, MOST).map(c => c.id).join(',');
 function drawReel() {
+  const all = $('#pb-all'); all.hidden = !reel.length || reel.length > MOST; all.href = bundle(reel); all.title = 'Everything shown here as one audio file';
   const out = [];
   for (let i = 0; i < reel.length;) {
     let j = i + 1, last = endOf(reel[i]); while (j < reel.length && reel[j].start - last <= TALK_GAP) { last = Math.max(last, endOf(reel[j])); j++; }
     const talk = reel.slice(i, j), box = el('section', {className: 'talk card'}), first = i, who = new Set(talk.map(c => c.src).filter(Boolean)).size;
     const b = el('button', {type: 'button'}, icon('play'), 'Play this conversation'); b.onclick = guard(() => start(first, j));
+    const save = el('a', {className: 'btn', href: bundle(talk), download: ''}, icon('down'), 'Download'); save.title = 'The whole conversation as one audio file';
     const lens = talk.reduce((n, c) => n + (c.ms || 0), 0);
-    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), b),
-      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)})); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); return r; }));
+    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, save, b)),
+      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)})); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, get); }));
     out.push(box); i = j;
   }
   $('#pb-list').replaceChildren(...out.reverse());  // newest conversation on top, each one read downward

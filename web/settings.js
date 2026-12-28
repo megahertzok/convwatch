@@ -40,7 +40,7 @@ function drawChannelList() {
   $('#chanlist').replaceChildren(...S.channels.map(c => {
     const {rows} = c.enabled ? channelState(c) : {rows: [{main: 'Turned off', sub: ''}]}, r = S.receivers.find(x => x.id === c.receiver);
     const now = rows.map(x => [x.main].flat().map(p => p.textContent ?? p).join('')).join(' / ') + (rows[0].sub ? ', ' + rows[0].sub : '');
-    return item(c.name, [`${c.frequency_mhz.toFixed(4)} MHz, ${MODES[c.mode]}` + (c.priority ? ', priority' : '') + (S.receivers.length > 1 && r ? ', ' + recvName(r) : ''), now], c.enabled ? '' : 'off', button('Edit', () => editChannel(c)));
+    return item(c.name, [`${c.frequency_mhz.toFixed(4)} MHz, ${MODES[c.mode]}` + (c.priority ? ', priority' : '') + (S.receivers.length > 1 && r ? ', ' + recvName(r) : ''), now], c.enabled && !isPaused(c) ? '' : 'off', ...(c.enabled ? [isPaused(c) ? button('Resume', () => resume(c)) : button('Pause', () => pauseChannel(c))] : []), button('Edit', () => editChannel(c)));
   }));
   if (!S.channels.length) $('#chanlist').append(el('p', {className: 'hint', textContent: 'Add the output frequency of the repeater you want to hear.'}));
 }
@@ -61,6 +61,7 @@ function planText(plan, name, draft) {
     return box;
   });
 }
+function pauseChannel(c) { openDialog('#pause-dialog', 'Pause ' + c.name, async f => { await api('channels/pause', {id: c.id, minutes: +f.elements.minutes.value}); toast(c.name + ' is paused'); }); }
 function editChannel(c) {
   const fresh = !c, d = $('#chan-dialog'); let plan = null;
   const f = openDialog('#chan-dialog', fresh ? 'Add channel' : 'Edit channel', async f => {
@@ -73,7 +74,7 @@ function editChannel(c) {
   const dpl = v.tone.match(/^D(\d{3})([NI])$/), pick = (sel, list, text) => f.elements[sel].replaceChildren(...list.map(t => el('option', {value: t, textContent: text(t)})));
   pick('tone_pl', last.tones.pl, t => t + ' Hz'); pick('tone_dpl', last.tones.dpl, t => t);
   fill(f, {...v, nac_any: !v.nac, tone_kind: dpl ? 'dpl' : v.tone ? 'pl' : '', tone_pl: v.tone && !dpl ? v.tone : '100.0', tone_dpl: dpl ? dpl[1] : '023', tone_inv: dpl?.[2] === 'I'});
-  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, id: c?.id || 0}; };
+  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, paused: c?.paused || 0, id: c?.id || 0}; };
   const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; f.querySelectorAll('[data-tone]').forEach(e => e.hidden = !e.dataset.tone.split(' ').includes(f.elements.tone_kind.value)); };
   async function preview() {
     const box = f.querySelector('.planpreview'), kept = box.querySelector('[type=checkbox]')?.checked;
@@ -343,7 +344,7 @@ function sigRow(r) {
   if (r.call_id) t.append(el('small', {textContent: 'Followed by a voice call from the same radio'}));
   if (r.src) { from.append(idButton(type, r.src)); if (names[type][r.src]) from.append(el('small', {textContent: showId(type, r.src)})); }
   if (r.tgt) to.append(idButton(r.to_radio ? type : 'tg', r.tgt));
-  const facts = [r.kind, r.op != null ? 'opcode ' + hex(r.op, 2) : '', r.maker && r.maker !== 'Standard' ? r.maker : r.mfid > 1 ? 'maker ' + hex(r.mfid, 2) : '', r.nac != null ? 'NAC ' + hex(r.nac, 3) : '', S.channels.length > 1 ? chanName(r.chan) : '', r.times > 1 ? 'sent ' + r.times + ' times' : ''].filter(Boolean).join(', ');
+  const facts = [r.kind, r.op != null ? 'opcode ' + hex(r.op, 2) : '', r.maker && r.maker !== 'Standard' ? r.maker : r.mfid > 1 ? 'maker ' + hex(r.mfid, 2) : '', r.nac != null ? 'NAC ' + hex(r.nac, 3) : '', r.slot ? 'slot ' + r.slot : '', S.channels.length > 1 ? chanName(r.chan) : '', r.times > 1 ? 'sent ' + r.times + ' times' : ''].filter(Boolean).join(', ');
   from.dataset.l = 'From'; to.dataset.l = 'To';
   const tr = el('tr', {}, el('td', {textContent: when(r.at)}), t, from, to, el('td', {}, el('small', {textContent: facts}), ...(r.raw ? [el('code', {textContent: r.raw.replace(/(..)(?=.)/g, /\s/.test(r.raw) || r.kind === 'Tones' ? '$1' : '$1 ')})] : [])));
   tr.dataset.id = r.id; return tr;

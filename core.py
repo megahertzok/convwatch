@@ -52,7 +52,7 @@ DEFAULTS = {
     "department": "", "accent": "green", "theme": "system",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
 }
-CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "priority": False, "receiver": 1,
+CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "paused": 0, "priority": False, "receiver": 1,
            "mode": "p25", "nac": "", "color_code": "", "slot": "both", "bp_key": "", "tone": "", "squelch": "auto",
            "squelch_margin": 0, "analog_width": "wide", "modulation": "c4fm"}
 RECEIVER = {"id": 1, "source": "rtl", "device": "0", "gain": 0, "ppm": 0, "auto_ppm": False, "bias_tee": False,
@@ -120,6 +120,7 @@ def clean_channel(c):
     s["frequency_mhz"] = round(number(s["frequency_mhz"], 24, 1766, "Frequency (MHz)"), 6)
     s["name"] = s["name"] or f"{s['frequency_mhz']:.4f}"
     s["enabled"], s["priority"] = bool(s["enabled"]), bool(s["priority"])
+    s["paused"] = number(s["paused"], -1, 2 ** 40, "Pause", int)  # -1 until resumed, else the time it ends
     s["receiver"] = number(s["receiver"], 1, 99, "Receiver", int)
     s["nac"] = str(s["nac"]).strip().upper().removeprefix("0X")
     if s["nac"] in ("F7E", "F7F"):  # the P25 codes that mean "any NAC"
@@ -382,6 +383,10 @@ db.execute("CREATE INDEX IF NOT EXISTS calls_place ON calls(start) WHERE lat IS 
 def q(sql, *args):
     with lock:
         return [dict(r) for r in db.execute(sql, args).fetchall()]
+
+
+if "slot" not in {r["name"] for r in db.execute("PRAGMA table_info(frames)")}:
+    db.execute("ALTER TABLE frames ADD COLUMN slot INTEGER")
 
 
 def move_unrecognized():

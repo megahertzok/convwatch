@@ -5,7 +5,7 @@ Two listeners: HTTPS on the local network (username and password), and plain HTT
 (passkeys and one-time codes only, with no access to keys, users or system tasks). Keys, settings, recordings and the call
 log live in the data directory, never in the source tree. See radio.py for receiving, users.py for who may do what.
 """
-import base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, ssl, sys, threading, time
+import array, base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, ssl, sys, tempfile, threading, time, wave
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -44,6 +44,22 @@ def remove_wav(name):
     p = rec_path(name)
     if p:
         os.remove(p)
+
+
+def plain_audio(path):
+    """A recording as 8 kHz mono 16-bit samples, whatever the decoder wrote."""
+    try:
+        with wave.open(path, "rb") as f:
+            width, channels, rate, data = f.getsampwidth(), f.getnchannels(), f.getframerate(), f.readframes(f.getnframes())
+    except (wave.Error, EOFError, OSError):
+        return b""
+    if width != 2:
+        return b""
+    step = max(1, rate // 8000) * channels
+    if step == 1:
+        return data
+    x = array.array("h", data[:len(data) // 2 * 2])
+    return array.array("h", (sum(x[i:i + step]) // step for i in range(0, len(x) - step + 1, step))).tobytes()
 
 
 tidy = threading.Event()
@@ -291,7 +307,7 @@ def shown_state(role):
 def shown_settings(role):
     if role.get("admin"):
         return settings
-    keep = ("id", "name", "frequency_mhz", "mode", "enabled", "receiver")
+    keep = ("id", "name", "frequency_mhz", "mode", "enabled", "paused", "receiver")
     return {**{k: settings[k] for k in ("department", "accent", "theme")},
             "channels": [{k: c[k] for k in keep} for c in settings["channels"] if role["channels"] is None or c["id"] in role["channels"]]}
 
@@ -359,13 +375,13 @@ class Handler(BaseHTTPRequestHandler):
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/listen": ("live", "listen"),
+           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
            "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware")}
     POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
             "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
-            "/api/channels": ("admin", "save_channel"), "/api/channels/remove": ("admin", "remove_channel"),
+            "/api/channels": ("admin", "save_channel"), "/api/channels/remove": ("admin", "remove_channel"), "/api/channels/pause": ("admin", "pause_channel"),
             "/api/receivers": ("admin", "save_receiver"), "/api/receivers/remove": ("admin", "remove_receiver"),
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
             "/api/codes/new": ("admin", "code_new"), "/api/codes/cancel": ("admin", "code_cancel"),
@@ -387,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.wrong_site():
             return
         u = urlsplit(self.path)
-        a = parse_qs(u.query)
+        a = parse_qs(u.query, keep_blank_values=True)
         try:
             if u.path in self.STATIC:
                 name, ctype = self.STATIC[u.path]
@@ -452,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- reading
     def health(self):
         cs = [{"name": c["name"], **{k: (radio.status.get(c["id"]) or {}).get(k) for k in ("decoder", "message")}}
-              for c in settings["channels"] if c["enabled"]]
+              for c in settings["channels"] if radio.active(c)]
         self.reply({"channels": cs, "modem": radio.modem_state["text"],
                     "tuners": [{"error": t["error"], "lap_ms": t["lap_ms"], "stops": len(t["stops"])} for t in radio.tuners.values()]})
 
@@ -487,6 +503,42 @@ class Handler(BaseHTTPRequestHandler):
                  int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) else 2 ** 40, *args)
         self.reply(rows[::-1])
 
+    MOST = 500  # transmissions in one download
+
+    def conversation(self, a):
+        """Several recordings as one file, in the order they happened, with a short pause between them."""
+        ids = [int(x) for x in a.get("ids", [""])[0].split(",") if x.isdigit() and len(x) < 16]
+        if not ids or len(ids) > self.MOST:
+            return self.reply({"error": f"Choose 1 to {self.MOST} transmissions."}, code=400)
+        w, args = users.visible(self.role)
+        rows = q(f"SELECT wav,start,tgt,to_radio FROM calls WHERE wav IS NOT NULL AND id IN ({users.marks(ids)}) AND {w} ORDER BY start,id", *ids, *args)
+        with tempfile.TemporaryFile() as f:
+            with wave.open(f, "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(8000)
+                first = True
+                for r in rows:
+                    path = rec_path(r["wav"])
+                    pcm = plain_audio(path) if path else b""
+                    if pcm:
+                        out.writeframes(pcm if first else bytes(6400) + pcm)
+                        first = False
+            if first:
+                return self.reply({"error": "Those recordings are gone."}, code=404)
+            n = shown_names(self.role)["tg"]
+            groups = {r["tgt"] for r in rows if not r["to_radio"]}
+            what = n.get(groups.pop(), "Conversation") if len(groups) == 1 else "Conversation"
+            name = re.sub(r"[^A-Za-z0-9 _-]", "", what).strip() + time.strftime(" %Y-%m-%d %H%M", time.localtime(rows[0]["start"])) + ".wav"
+            size = f.seek(0, 2)
+            f.seek(0)
+            self.send_response(200)
+            for k, v in (("Content-Type", "audio/wav"), ("Content-Length", str(size)), ("Content-Disposition", f'attachment; filename="{name}"')):
+                self.send_header(k, v)
+            self.common()
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
+
     def radios(self, _):
         self.reply(self.ids("radio", "src", "AND proto!='Analog'") + self.ids("mdc", "src", "AND proto='Analog'"))
 
@@ -519,9 +571,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.role["channels"] is not None:
             where.append(f"chan IN ({users.marks(self.role['channels'])})")
             args += self.role["channels"]
-        kinds = {"signaling": "kind IN ('TSBK','MDC','Tones','DMR') OR (kind='LC' AND sig!='voice')", "unknown": "sig='other'", "crypto": "sig='crypto'",
+        kinds = {"signaling": "sig NOT IN ('trunked','preamble','voice','crypto') AND kind!='PDU'", "unknown": "sig='other'", "crypto": "sig='crypto'",
                  "data": "kind='PDU' OR sig IN ('location','data')", "affiliation": "sig IN ('affiliation','registration')", "damaged": "NOT crc",
-                 "voice": "kind='LC' AND sig='voice'", "talk_permit": "sig='talk_permit'"}
+                 "voice": "kind='LC' AND sig='voice'", "talk_permit": "sig='talk_permit'", "dmr": "kind IN ('CSBK','DMR')"}
         if g("show") in kinds:
             where.append(f"({kinds[g('show')]})")
         if g("chan").isdigit():
@@ -538,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
             r["title"] = signaling.label(r)
             if r["sig"] in signaling.OBSERVED:
                 r["confidence"], r["basis"] = signaling.OBSERVED[r["sig"]]["confidence"], signaling.OBSERVED[r["sig"]]["basis"]
-            r["maker"] = signaling.MAKERS.get(r["mfid"], "") if r["mfid"] else ""
+            r["maker"] = (signaling.DMR_MAKERS if r["kind"] == "CSBK" else signaling.MAKERS).get(r["mfid"], "") if r["mfid"] else ""
         return rows
 
     def signals(self, a):
@@ -630,14 +682,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def wav(self, cid, download):
         w, args = users.visible(self.role)
-        r = q(f"SELECT wav FROM calls WHERE id=? AND {w}", int(cid), *args) if cid.isdigit() and len(cid) < 16 else []
+        r = q(f"SELECT wav,src,tgt,to_radio,start,proto FROM calls WHERE id=? AND {w}", int(cid), *args) if cid.isdigit() and len(cid) < 16 else []
         path = rec_path(r[0]["wav"]) if r else None
         if not path:
             return self.reply({"error": "No recording for that call."}, code=404)
         data = open(path, "rb").read()
         h = [("Accept-Ranges", "bytes")]
         if download:
-            h.append(("Content-Disposition", f'attachment; filename="{os.path.basename(path)}"'))
+            h.append(("Content-Disposition", f'attachment; filename="{self.file_name(r[0])}"'))
         m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
         if m and (m[1] or m[2]):  # Safari will not play audio without range support
             size = len(data)
@@ -647,6 +699,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b"", "audio/wav", 416, [("Content-Range", f"bytes */{size}")])
             return self.reply(data[lo:hi + 1], "audio/wav", 206, h + [("Content-Range", f"bytes {lo}-{hi}/{size}")])
         self.reply(data, "audio/wav", headers=h)
+
+    def file_name(self, r):
+        n = shown_names(self.role)
+        who = n["mdc" if r["proto"] == "Analog" else "radio"].get(r["src"]) or (f"Radio {r['src']}" if r["src"] else "Call")
+        to = (n["radio" if r["to_radio"] else "tg"].get(r["tgt"]) or str(r["tgt"])) if r["tgt"] else ""
+        return re.sub(r"[^A-Za-z0-9 _-]", "", who + (" to " + to if to else "")).strip() + time.strftime(" %Y-%m-%d %H%M%S", time.localtime(r["start"])) + ".wav"
 
     # ---- live
     def follow(self, hub, ctype, first, make):
@@ -880,6 +938,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def save_receiver(self, b):
         self.commit(*self.draft({"receiver": b.get("receiver")}), bool(b.get("accept")))
+
+    def pause_channel(self, b):
+        """minutes: 0 resumes, -1 pauses until someone resumes it."""
+        minutes = number(b.get("minutes"), -1, 10080, "Pause", int)
+        until = minutes if minutes < 1 else int(time.time()) + minutes * 60
+        with lock:
+            cs = [dict(c) for c in settings["channels"]]
+            c = next((c for c in cs if c["id"] == b.get("id")), None)
+            if not c:
+                raise Bad("That channel was removed.")
+            c["paused"] = until
+            store_settings({**settings, "channels": cs})
+        radio.apply()
+        live.send({"t": "settings"})
+        self.reply({"ok": True})
 
     def remove_channel(self, b):
         self.commit([c for c in settings["channels"] if c["id"] != b.get("id")], settings["receivers"], True)
@@ -1122,7 +1195,7 @@ def main():
     public.public = True
     threading.Thread(target=public.serve_forever, daemon=True).start()
     radio.modem.start()
-    for fn in (radio.apply, cleanup_loop):
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):

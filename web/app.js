@@ -81,10 +81,13 @@ function describe(c) {
     sub: [c.slot ? 'Slot ' + c.slot : '', c.emergency ? 'EMERGENCY' : '', a ? toneName(c.tone) : c.kind === 'private' ? 'Private call' : 'Group call',
       a ? '' : c.enc ? alg(c.alg) + (c.alg ? ', ' + keyName(c.kid) : '') + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)].filter(Boolean).join(', ')};
 }
+const isPaused = c => c.paused === -1 || c.paused > Date.now() / 1000;
+const resume = async c => { await api('channels/pause', {id: c.id, minutes: 0}); await init(); toast(c.name + ' is back on'); };
 // What one channel is doing, in words: {rows: [{main, sub}], look: css class}
 function channelState(c) {
   const s = state.channels[c.id] || {decoder: 'starting', calls: []}, t = state.tuners[c.receiver], hops = t && t.stops.length > 1;
   const one = (main, sub = '', look = '') => ({rows: [{main, sub}], look});
+  if (isPaused(c)) return one('Paused', c.paused > 0 ? 'Back on at ' + when(c.paused) : 'Until someone resumes it', 'away');
   if (state.offline) return watchTask.busy ? one('Restarting ConvWatch', 'Part of the system task you started. This page reconnects by itself.') : one('Lost contact with the server', 'Reconnecting.', 'bad');
   if (state.paused && !state.channels[c.id]?.calls.length && s.decoder === 'off') return one('Paused', 'Someone is labeling the receivers under Settings. Monitoring starts again when they finish.');
   if (t?.error) return one('Receiver problem', t.error, 'bad');
@@ -102,9 +105,13 @@ function drawChannels() {
   const tiles = list.map(c => {
     const s = state.channels[c.id] || {}, on = s.decoder === 'running' && !state.offline, {rows, look} = channelState(c);
     const meter = (l, v) => el('div', {}, el('dt', {textContent: l}), el('dd', {textContent: v ?? '–'}));
-    const box = el('div', {className: ['channel', many ? 'small' : '', look].join(' ')},
+    const box = el('div', {className: ['channel', many ? 'small' : '', me.admin ? 'admin' : '', look].join(' ')},
       el('div', {className: 'who'}, el('span', {className: 'cname', textContent: c.name + ', ' + c.frequency_mhz.toFixed(4) + ' MHz'}), el('div', {className: 'chan-calls'}, ...rows.map(x => el('div', {}, el('b', {}, ...[x.main].flat()), el('span', {textContent: x.sub}))))),
       el('dl', {className: 'meters'}, meter('SNR', on && s.snr != null ? s.snr.toFixed(1) + ' dB' : null), ...(c.mode === 'p25' || c.mode === 'both' ? [meter('Voice errors', on && s.voice_errs != null ? s.voice_errs + ' /frame' : null)] : []), meter('Freq. offset', on && s.cfo != null ? s.cfo + ' Hz' : null)));
+    if (me.admin) {
+      const off = isPaused(c), b = el('button', {type: 'button', className: 'mute hold'}, icon(off ? 'play' : 'pause')); b.title = off ? 'Resume' : 'Pause'; b.setAttribute('aria-label', (off ? 'Resume ' : 'Pause ') + c.name);
+      b.onclick = guard(async () => off ? resume(c) : pauseChannel(c)); box.append(b);
+    }
     if (many && may('live')) {
       const m = el('button', {type: 'button', className: 'mute'}, icon(muted.has(c.id) ? 'mute' : 'sound')); m.setAttribute('aria-label', `Include ${c.name} in live audio`); m.setAttribute('aria-pressed', !muted.has(c.id));
       m.onclick = () => { muted.has(c.id) ? muted.delete(c.id) : muted.add(c.id); try { localStorage.setItem('muted-channels', JSON.stringify([...muted])); } catch {} drawChannels(); };
@@ -122,7 +129,7 @@ function drawChannels() {
 let es;
 function connect() {
   es?.close(); es = new EventSource('api/live');
-  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else later(); };
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else later(); };
   es.onerror = () => { state = {...state, offline: true}; drawChannels(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
@@ -142,7 +149,7 @@ function callRow(c) {
     if (c.alg) t.at(-1).title = alg(c.alg) + ', key ID ' + hex(c.kid || 0, 4);
   }
   else if (!['data', 'control', 'analog', 'signal'].includes(c.kind)) tag('Clear', 't-dim');
-  if (c.proto === 'DMR') tag('DMR slot ' + c.slot, 't-dim');
+  if (c.proto === 'DMR' && c.slot) tag('DMR slot ' + c.slot, 't-dim');
   const who = (type, id, extra) => { const n = names[type][id]; const td = el('td', {}, idButton(type, id)); const s = [n ? showId(type, id) : '', extra].filter(Boolean).join(', '); if (s) td.append(el('small', {textContent: s})); return td; };
   const act = el('td');
   if (S.channels.length > 1) tag(chanName(c.chan), 't-dim');
@@ -229,6 +236,7 @@ async function play(c, queued) {
   playingId = c.id; playingCall = c; $('#player').hidden = false;
   $('#pl-prev').hidden = $('#pl-next').hidden = !queued; $('#pl-from').hidden = !!queued;
   $('#playing').textContent = (c.src ? label(srcType(c), c.src) : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
+  $('#pl-down').href = `api/audio/${c.id}?download`;
   const a = $('#audio'), u = await audioUrl(c.id); if (playingId !== c.id) return;
   a.src = u; a.defaultPlaybackRate = a.playbackRate = queued ? +$('#pb-speed').value : 1;
   await a.play().catch(e => { if (e.name === 'NotAllowedError') toast('Press play to start. The browser did not let it start by itself.'); });

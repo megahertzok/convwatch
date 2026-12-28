@@ -18,8 +18,26 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - Finds an RTL-SDR dongle or MMDVM board, and repairs their drivers from the web page
 - Runs entirely on your own network. Remote access through Cloudflare is optional and off by default
 
+![The Calls page with three channels, one of them in use](docs/calls.png)
+
 > **This is a hobby project.** It is not meant for commercial, public safety or life-safety use. Do not rely on it to
 > catch an emergency. Use it at your own risk. See [About this project](#about-this-project).
+
+## Screenshots
+
+The department, names and calls here are made up, and the radio traffic is simulated.
+
+**Playback:** a timeline of transmissions. Play or download a whole conversation.
+
+![The Playback page with a timeline and a list of conversations](docs/playback.png)
+
+**Signaling log:** what radios send besides voice, with the raw data.
+
+![The signaling log with statuses, alarms and radio checks](docs/signaling.png)
+
+**On a phone:**
+
+<img src="docs/phone.png" width="280" alt="The Calls page on a phone"> <img src="docs/phone-playback.png" width="280" alt="The Playback page on a phone">
 
 ## Shopping list
 
@@ -94,6 +112,12 @@ A virtual machine works only if you pass the USB receiver through to it.
 
 An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never sends the board anything to transmit.
 
+## Pausing a channel
+
+Select the pause button on a channel, on the Calls page or under Settings, Channels. Choose a time, or pause it until you
+resume it. Nothing on it is heard or recorded meanwhile. Other channels on the same dongle drop out for a couple of seconds
+while the receiver adjusts. If a dongle has to scan, pausing the far channel also stops the scanning.
+
 ## Labeling two or more dongles
 
 New dongles usually all have the same serial number, `00000001`. Nothing can tell them apart, and they can swap places after
@@ -143,6 +167,9 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
 - **DMR:** conventional (Tier II) and simplex. Each timeslot is logged and recorded on its own. Limit it to one color code
   or slot if you need to. AES-256, DES and RC4 calls play when
   their key is loaded. Basic privacy plays when you set its key number (1 to 255) on the channel.
+  Private alerts (Motorola calls them Call Alerts), radio checks and emergency alarms show in the call list. Text messages
+  and locations show when the radios send them in a form the decoder reads. Motorola does not publish its alert format, so
+  this follows what other open source DMR projects agree on.
 - **P25 and DMR:** listens for both on the same frequency.
 - **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
@@ -197,7 +224,8 @@ They are defined together at the top of `signaling.py`.
 
 The Playback page lays recordings out on a timeline, one row per talkgroup. Select a block, a conversation or **Play all**,
 and it plays one transmission after another. Skip the silence or keep the pauses, change the speed, or let it keep going as
-new calls come in. From any single recording, **Play on from here** opens the same view at that call.
+new calls come in. Download one transmission, a conversation, or everything shown as a single file.
+From any single recording, **Play on from here** opens the same view at that call.
 
 ## Users and roles
 

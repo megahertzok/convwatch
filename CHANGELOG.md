@@ -2,6 +2,14 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.7 (2026-12-28)
+
+- New: pause a channel for a while, or until you resume it, from the Calls page or from Settings, Channels.
+- New: DMR private alerts, radio checks and emergency alarms show in the call list. Every other DMR control block is in the signaling log.
+- New: download one transmission, a whole conversation, or everything on the Playback page as a single audio file.
+- New: screenshots in the README.
+- Fixed: downloaded recordings get a readable name with the radio, talkgroup and time.
+
 ## 1.6 (2026-12-28)
 
 - Changed: tone squelch on analog channels is now a choice of PL (CTCSS) or DPL (DCS) with a list of tones and codes. No more typing D754N.

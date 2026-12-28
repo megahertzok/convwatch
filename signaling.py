@@ -142,6 +142,48 @@ def describe_pdu(d):
                    0 if out else unit, unit if out else 0, out)
 
 
+DMR_MAKERS = {0x08: "Hytera", 0x10: "Motorola", 0x68: "Hytera"}
+
+
+# DMR control blocks (CSBK). The standard ones are from ETSI TS 102 361-2. Motorola does not publish its own (FID 10): these
+# opcodes and layouts are the ones several independent open source DMR projects agree on.
+def describe_csbk(d):
+    op, fid = d[0] & 0x3F, d[1]
+    first, last = int.from_bytes(d[4:7], "big"), int.from_bytes(d[7:10], "big")
+    if d[0] & 0x40:
+        return message("protected", f"Encrypted control block, opcode {op:02X}")
+    plain = fid == 0x10 or fid == 0 and not d[2] and not d[3]  # some radios send these under the standard's number
+    if op == 0x1F and plain:
+        return message("page", "Private alert (call alert)", last, first, True)
+    if op == 0x20 and plain:
+        return message("ack", "Private alert answered", last, first, True)
+    if op == 0x27 and plain:
+        return message("emergency", "Emergency alarm", last, first)
+    if op == 0x24 and fid == 0x10:
+        if d[3] == 0x00:  # the radio that asks comes first here, the other way around from an alert
+            return message("function", "Radio check", first, last, True)
+        if d[3] == 0x80:
+            return message("function", "Radio check answered", last, first, True)
+        return message("other", f"Motorola radio command, type {d[3]:02X}", first, last, True)
+    if fid == 0x10 and op in (0x3A, 0x3B, 0x3E):
+        return message("trunked", "Capacity Plus site status")
+    if fid == 0:
+        if op == 0x04:
+            return message("request", "Private call request" if not d[2] & 0x80 else "Private call request, emergency", last, first, True)
+        if op == 0x05:
+            return message("request", "Private call " + {0x20: "accepted", 0x21: "refused"}.get(d[2], "answered"), last, first, True)
+        if op == 0x26:
+            return message("ack", "Request refused by the other radio", first, last, True)
+        if op == 0x38:
+            return message("wake", "Repeater wake-up", last)
+        if op == 0x3D:
+            return message("preamble", "Announces " + ("data" if d[2] & 0x80 else "a control block"), last, first, not d[2] & 0x40)
+        if op in (0x19, 0x1C, 0x28, 0x2A, 0x2E, 0x2F) or 0x30 <= op <= 0x39:
+            return message("trunked", f"Trunked site message, opcode {op:02X}")
+    maker = DMR_MAKERS.get(fid, "standard" if not fid else f"maker {fid:02X}")
+    return message("other", f"Unrecognized {maker} control block, opcode {op:02X}")
+
+
 ESS = re.compile(r"^(HDU|LDU2)\s+ALG ID: 0x([0-9A-F]{2}) KEY ID: 0x([0-9A-F]{4}) MI: 0x([0-9A-F]+)")
 
 
@@ -153,6 +195,10 @@ def decode(line, conventional=True):
         return {**message("crypto", what), "kind": m[1], "op": None, "mfid": None, "crc": True,
                 "raw": f"{m[2]} {m[3]} {m[4]}", "key": f"{m[1]} {m[2]} {m[3]}"}
     kind, _, text = line.partition(" ")
+    if kind == "CW-CSBK" and re.fullmatch(r"[12] [0-9A-F]{20}", text):
+        d = bytes.fromhex(text[2:])
+        return {**describe_csbk(d), "kind": "CSBK", "op": d[0] & 0x3F, "mfid": d[1], "crc": True, "raw": text[2:], "key": line, "nac": None,
+                "slot": int(text[0])}
     if kind not in ("CW-TSBK", "CW-BADTSBK", "CW-LC", "CW-PDU", "CW-BADPDU"):
         return None
     try:

@@ -1,3 +1,23 @@
+diff --git a/src/protocol/dmr/dmr_csbk.c b/src/protocol/dmr/dmr_csbk.c
+index 3d3d3fa..acce6ca 100644
+--- a/src/protocol/dmr/dmr_csbk.c
++++ b/src/protocol/dmr/dmr_csbk.c
+@@ -3453,6 +3453,15 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
+         dmr_confidence_note_control_accepted(state);
+     }
+ 
++    if (IrrecoverableErrors == 0 && CRCCorrect == 1 && shape->is_mbc == 0U
++        && !s_dmr_cspdu_synthesized) { /* ConvWatch reads these itself, for private alerts and its own log */
++        DSD_FPRINTF(stderr, "\nCW-CSBK %d ", state->currentslot + 1);
++        for (int i = 0; i < 10; i++) {
++            DSD_FPRINTF(stderr, "%02X", cs_pdu[i]);
++        }
++        DSD_FPRINTF(stderr, "\n");
++    }
++
+     if (IrrecoverableErrors == 0 && CRCCorrect == 1) {
+         dmr_sm_retire_superseded_follow(opts, state);
+         if (opts->trunk_enable == 1 && !dmr_sm_foreign_follow(opts, state)) {
 diff --git a/src/protocol/p25/p25_lcw.c b/src/protocol/p25/p25_lcw.c
 index b338991..ea2a14b 100644
 --- a/src/protocol/p25/p25_lcw.c
