@@ -1,11 +1,16 @@
 # ConvWatch
 
-ConvWatch monitors one conventional P25, DMR or analog channel with a USB radio receiver, records every
+ConvWatch monitors conventional P25, DMR and analog channels with a USB radio receiver, records every
 transmission, and shows who talked, when, and how in a web page. It runs on a Raspberry Pi or any small Linux computer.
 
+- Several channels at once from one dongle when they are close together, or by scanning when they are not
+- Playback page: a timeline of transmissions that plays whole conversations, one after another
+- Users and roles, down to which channels, talkgroups and encryption keys each person may hear
 - Live channel display: radio ID, talkgroup, call type, emergency, encryption and signal quality
 - Recordings with playback and download, live listening, search, and CSV export
 - Logs emergency button presses that carry no voice, plus status messages, pages and radio checks
+- Signaling log for the curious: P25 affiliations, registrations, status, data packets and raw hex
+- MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
 - Maps transmissions from radios that send GPS
 - Decodes AES-256, DES and ADP (ARC4) calls when you load the key. Calls with an unknown key are logged and muted
 - Radio and talkgroup names, typed in or imported from CSV
@@ -36,9 +41,11 @@ sudo convwatch/install.sh
 
 On CentOS Stream, Rocky, Alma or Fedora, use `sudo dnf install -y git` for the first line. The rest is the same.
 
-It asks you to choose a password. The decoder is compiled on your computer, which is the slow part of the install.
+It asks for the administrator's username and password. Everyone else is added in the web page. The decoder is compiled on your computer, which is the slow part of the install.
 Then open `https://<its address>:8443`. The browser warns about the certificate because ConvWatch made its own.
-Accept it once, sign in, and set the frequency under Settings.
+Accept it once, sign in, and add your channel under Settings, Channels.
+
+ConvWatch starts by itself whenever the computer boots, including after a power loss.
 
 A virtual machine works only if you pass the USB receiver through to it.
 
@@ -50,9 +57,29 @@ A virtual machine works only if you pass the USB receiver through to it.
 | Signal strength display | Yes | No |
 | Simulcast (LSM) systems | Yes, set modulation to CQPSK | No |
 | Setup | Plug it in | Plug it in. A GPIO hat also needs the serial port turned on in Settings |
+| Channels at once | Several | One |
 | Channel types | P25, DMR, analog FM | P25 only |
 
 An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never sends the board anything to transmit.
+
+## Several channels, and scanning
+
+Add as many as 12 channels under Settings, Channels. One RTL-SDR hears about 1.9 MHz of spectrum at a time:
+
+- **Close together (all within about 1.9 MHz):** every channel is received at once. Nothing is missed, even when two talk
+  at the same time.
+- **Farther apart:** the dongle has to scan. It hops between groups of channels, stops on a call, waits a moment for the
+  reply, and moves on.
+
+Scanning has real costs, and ConvWatch asks you to accept them before it starts:
+
+- While it follows a call in one group, calls in the other groups are missed completely.
+- The first fraction of a second of a call can be cut. An encrypted call can lose up to half a second more.
+- Short bursts such as an emergency alarm or a status message can slip by between visits.
+
+**Recommended:** a second RTL-SDR for the far group. Add it under Settings, Receivers. If you scan anyway, mark the channel
+that matters most as priority, so it is visited between all the others. Each channel runs its own decoder, so a small
+computer has a limit. A Pi 4 should manage a handful, but nobody has measured where it ends.
 
 ## Channel types
 
@@ -60,11 +87,14 @@ An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never 
   calls by talkgroup, and see on the Talkgroups page which keys each one uses.
 - **DMR:** conventional (Tier II) and simplex. Each timeslot is logged and recorded on its own. Limit it to one color code
   or slot if you need to. AES-256, DES and RC4 calls play when
-  their key is loaded. Basic privacy does not.
+  their key is loaded. Basic privacy plays when you set its key number (1 to 255) on the channel.
 - **P25 and DMR:** listens for both on the same frequency.
-- **Analog FM:** records each transmission with its CTCSS or DCS tone. Analog carries no radio ID.
+- **Analog FM:** records each transmission with its CTCSS or DCS tone. If the radios send MDC-1200, calls show the unit ID,
+  and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
 
-Analog and digital cannot be monitored at the same time.
+The MDC-1200 decoder has only been checked against test signals I generated, not yet against real radios.
+
+One channel cannot be analog and digital at the same time. Add it twice if you need both.
 
 ## Encryption keys
 
@@ -98,8 +128,25 @@ can also import a CSV with one `ID,name` pair per line:
 
 Pressing the emergency button often sends only a short data burst, with no voice. ConvWatch logs it as an emergency alarm
 and shows a red banner until someone clears it. Radios repeat these bursts, so one row shows how many times it was heard.
-Status messages, call alerts, radio checks and inhibits are logged too. Anything it does not recognize is logged with its
-raw data.
+Status messages, call alerts, radio checks and inhibits are logged too. Everything else a radio sends goes to the signaling log under Settings, Logs: affiliations, registrations, data packets,
+encryption sync, voice link control and anything unrecognized, all with raw hex. Nothing in that log counts as a call.
+
+A few labels there come from watching real radios instead of a published document. Those show how sure they are and why.
+They are defined together at the top of `signaling.py`.
+
+## Playback
+
+The Playback page lays recordings out on a timeline, one row per talkgroup. Select a block, a conversation or **Play all**,
+and it plays one transmission after another. Skip the silence or keep the pauses, change the speed, or let it keep going as
+new calls come in. From any single recording, **Play on from here** opens the same view at that call.
+
+## Users and roles
+
+Add people under Settings, Users and roles. A role sets what they may do, and which channels, talkgroups and encryption keys
+they may hear. Three come built in: Administrator, Editor and Listener. Listeners do not see locations unless you allow it.
+
+The server enforces the limits, not the web page. Someone limited to certain talkgroups or keys hears live audio about a
+second late, because ConvWatch waits until it knows whose call it is.
 
 ## Map
 
@@ -112,12 +159,14 @@ positions or audio.
 ```
 sudo convwatch status            is everything working, and what to do if not
 sudo convwatch fix               repair the install, permissions, driver and web server
-sudo convwatch password          set a new web password and sign everyone out
+sudo convwatch password [user]   set a password
+sudo convwatch users             list who can sign in
 sudo convwatch logs              follow the service log
 sudo convwatch update            update from GitHub now
+sudo convwatch rollback          go back to the version before the last update
 sudo convwatch driver            reinstall the RTL-SDR driver
 sudo convwatch tunnel            optional: set up remote access (tunnel off turns it off)
-sudo convwatch passkey           make a one-time link that adds a passkey
+sudo convwatch passkey [user]    make a one-time link that adds a passkey
 sudo convwatch passkeys          list passkeys (passkeys remove N removes one)
 ```
 
@@ -134,15 +183,21 @@ You need a domain that uses Cloudflare. No router ports are opened.
    Or run `sudo convwatch tunnel` on the server.
 4. Back in Cloudflare, open the tunnel's **Routes** tab and add a **Published application** for that address with the
    Service URL `http://localhost:8090`.
-5. In ConvWatch, select **Add a passkey** and open the link on the phone or computer you will use.
+5. In ConvWatch, open **My account**, select **Add a passkey**, and open the link on the phone or computer you will use.
 
-The public address accepts passkeys only. The password does not work there. Keys, passkeys, the password and system tasks can
-only be changed from your own network. Passkeys belong to the address, so a new address needs new passkeys. Cloudflare
-decrypts the traffic it carries, so it is technically able to see and hear whatever you open through the tunnel.
+For someone else, open **Users and roles** and make them a passkey link, or an **access code**: six digits that work once.
+They type it at the public address and can then save a passkey of their own.
+
+The public address never accepts a password. Access codes expire, work once, are refused for administrators, and are all
+thrown away if somebody guesses wrong too often. Keys, users, passwords and system tasks can only be changed from your own
+network. Passkeys belong to the address, so a new address needs new passkeys. Cloudflare decrypts the traffic it carries, so
+it is technically able to see and hear whatever you open through the tunnel.
 
 ## Updates
 
-Use **Settings > Updates**, or `sudo convwatch update`. Nightly updates are off until you turn them on. Settings, keys,
+Use **Settings > System**, or `sudo convwatch update`. **Check for updates** shows what is new first. The same release notes
+are in [CHANGELOG.md](CHANGELOG.md). Every update saves a backup, and `sudo convwatch rollback` returns to the version before.
+ Nightly updates are off until you turn them on. Settings, keys,
 names, recordings and the call log live outside the code, so updates never touch them and they never reach GitHub.
 
 ## Parts

@@ -8,3 +8,8 @@ keys.csv
 settings.json
 passkeys.json
 sessions.json
+users.json
+codes.json
+enroll.json
+journal*
+*.token

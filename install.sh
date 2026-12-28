@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ConvWatch installer and root helper.
 #   sudo ./install.sh              install, or repair an existing install
-#   sudo ./install.sh <task>       update | nightly | rtl-driver | serial-setup | tunnel-on | tunnel-off | reboot
+#   sudo ./install.sh <task>       check | update | rollback | nightly | rtl-driver | serial-setup | tunnel-on | tunnel-off | reboot
 # The web service has no root rights. It asks for one of these fixed tasks by writing its name to
 # /var/lib/convwatch/admin.request, which systemd passes to "install.sh requested".
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-HOME_DIR=/opt/convwatch SRC=$HOME_DIR/repo DATA=/var/lib/convwatch ADMIN=/var/lib/convwatch-admin CONF=/etc/convwatch
+HOME_DIR=/opt/convwatch SRC=$HOME_DIR/repo BACKUP=/var/lib/convwatch-backup DATA=/var/lib/convwatch ADMIN=/var/lib/convwatch-admin CONF=/etc/convwatch
 DSD=/opt/dsd-neo BUILD=/var/cache/convwatch-build
 DSD_URL=https://github.com/arancormonk/dsd-neo DSD_REF=13b014fbd62c0a6e4a2d26e888c085f89e3a7bea
 RTL_URL=https://github.com/osmocom/rtl-sdr RTL_REF=797f8143266d983c56d8f35d2d442527529dd8a5 # v2.0.3
@@ -24,7 +24,10 @@ p = os.path.join(folder, "status.json")
 try: d = json.load(open(p))
 except (OSError, ValueError): d = {}
 d.update(state=state, action=action, message=message, time=int(time.time()))
-if action in ("update", "install") and state == "done": d["checked"] = d["time"]
+if action in ("update", "install", "check") and state == "done": d["checked"] = d["time"]
+if action in ("update", "install", "rollback") and state == "done": d["behind"] = 0
+behind = os.path.join(folder, "behind")
+if action == "check" and state == "done" and os.path.exists(behind): d["behind"] = int(open(behind).read() or 0)
 d["reboot"] = os.path.exists("/run/convwatch-reboot")  # /run empties itself at every boot
 try: d["version"] = open(os.path.join(conf, "version")).read().strip()
 except OSError: pass
@@ -111,13 +114,76 @@ decoder() {
   local want; want="$DSD_REF/$(cat $DSD/.rtl-ref)/$(sha256sum "$HERE/decoder/signaling.patch" | cut -c1-12)"
   [ "$(cat $DSD/.ref 2>/dev/null)" = "$want" ] && return 0
   say "Building the DSD-neo decoder (this is the slow part)"
-  rm -rf $BUILD/dsd-neo && fetch $DSD_URL $DSD_REF $BUILD/dsd-neo
+  # The build folder is kept, so the next small change compiles a few files instead of all of them.
+  if [ "$(git -C $BUILD/dsd-neo rev-parse HEAD 2>/dev/null)" = "$DSD_REF" ]; then git -C $BUILD/dsd-neo checkout -q -f .
+  else rm -rf $BUILD/dsd-neo && fetch $DSD_URL $DSD_REF $BUILD/dsd-neo; fi
   git -C $BUILD/dsd-neo apply "$HERE/decoder/signaling.patch"
+  # Whole-program optimization doubles the build time and memory, and makes every rebuild a full one.
+  sed -i 's/-DDSD_ENABLE_LTO=ON/-DDSD_ENABLE_LTO=OFF/' $BUILD/dsd-neo/tools/install_linux.sh
   (cd $BUILD/dsd-neo && DSD_NEO_BUILD_JOBS=$(jobs) PKG_CONFIG_PATH=$DSD/lib/pkgconfig \
     tools/install_linux.sh --yes --prefix $DSD --deps-prefix $DSD --codec2 off)
   $DSD/bin/dsd-neo -h >/dev/null || die "The decoder was built but does not run."
   echo "$want" > $DSD/.ref
-  rm -rf $BUILD
+}
+
+native() { # Our own two small programs: several channels on one dongle, and analog signaling.
+  local want; want="$(cat "$HERE"/native/*.c | sha256sum | cut -c1-12)/$(cat $DSD/.rtl-ref)"
+  [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$want" ] && return 0
+  say "Building the scanner and tone decoder"
+  mkdir -p $HOME_DIR/bin
+  gcc -O3 -ffast-math -I$DSD/include "$HERE/native/tuner.c" -o $HOME_DIR/bin/cwtuner -L$DSD/lib -Wl,-rpath,$DSD/lib -lrtlsdr -lm -lpthread
+  gcc -O3 -ffast-math "$HERE/native/tones.c" -o $HOME_DIR/bin/cwtones -lm
+  echo "$want" > $HOME_DIR/bin/.ref
+}
+
+backup() { # Before a new version first runs: settings, users, keys and the call log. Recordings are never touched.
+  [ -s $DATA/settings.json ] || return 0
+  local was to
+  was=$(cat $CONF/commit 2>/dev/null || git -C $SRC rev-parse -q --verify ORIG_HEAD || true)
+  [ -n "$was" ] && [ "$was" != "$(git -C $SRC rev-parse HEAD)" ] || return 0
+  say "Saving a backup"
+  to=$BACKUP/$(date +%Y%m%d-%H%M%S)
+  install -d -m 700 $BACKUP "$to"
+  (cd $DATA && for f in *.json password; do [ -f "$f" ] && cp -p "$f" "$to/"; done; true)
+  python3 - "$DATA/calls.db" "$to/calls.db" <<'PY'
+import os, sqlite3, sys
+if os.path.exists(sys.argv[1]):
+    a, b = sqlite3.connect(sys.argv[1], timeout=30), sqlite3.connect(sys.argv[2])
+    a.backup(b)
+PY
+  echo "$was" > "$to/commit"
+  ls -1d $BACKUP/*/ | head -n -3 | xargs -r rm -rf
+  echo "Backup saved."
+}
+
+rollback() {
+  local from was f
+  from=$(ls -1d $BACKUP/*/ 2>/dev/null | tail -1) || true
+  [ -n "$from" ] || die "There is no backup to go back to."
+  was=$(cat "$from/commit")
+  git -C $SRC cat-file -e "$was" 2>/dev/null || die "The earlier version is no longer in the local copy."
+  say "Going back to version $(git -C $SRC log -1 --date=short --format='%cd (%h)' "$was")"
+  systemctl stop convwatch
+  git -C $SRC checkout -q -f -B "$(git -C $SRC rev-parse --abbrev-ref HEAD)" "$was"
+  # Keys, names and calls added since then stay. Only the files the older version reads differently go back.
+  for f in settings.json password sessions.json; do [ -f "$from/$f" ] && install -m 600 -o convwatch -g convwatch "$from/$f" $DATA/$f; done
+  mkdir -p $DATA/replaced && chown convwatch:convwatch $DATA/replaced && chmod 700 $DATA/replaced
+  [ -f "$from/users.json" ] || { [ -f $DATA/users.json ] && mv $DATA/users.json $DATA/replaced/; }
+  # Otherwise tonight's update would bring the problem straight back.
+  sed -i 's/"auto_update": true/"auto_update": false/' $DATA/settings.json
+  git -C $SRC log -1 --date=short --format='%cd (%h)' > $CONF/version; echo "$was" > $CONF/commit
+  rm -rf "$from"
+  systemctl start convwatch
+  echo "Done. Nightly updates are off so this version stays. Your calls and recordings are all still here."
+}
+
+check() {
+  local branch; branch=$(git -C $SRC rev-parse --abbrev-ref HEAD)
+  git -C $SRC fetch -q origin "$branch"
+  git -C $SRC rev-list --count HEAD..FETCH_HEAD > $ADMIN/behind
+  git -C $SRC show FETCH_HEAD:CHANGELOG.md > $ADMIN/changelog.md 2>/dev/null || : > $ADMIN/changelog.md
+  chmod 644 $ADMIN/behind $ADMIN/changelog.md
+  if [ "$(cat $ADMIN/behind)" = 0 ]; then echo "You have the newest version."; else echo "An update is ready to install."; fi
 }
 
 service() {
@@ -130,7 +196,8 @@ service() {
   chown -R convwatch:convwatch $DATA
   install -d -m 755 $ADMIN $CONF
   git -C $SRC log -1 --date=short --format='%cd (%h)' > $CONF/version
-  chmod 644 $CONF/version
+  git -C $SRC rev-parse HEAD > $CONF/commit
+  chmod 644 $CONF/version $CONF/commit
   if [ ! -s $CONF/key.pem ] || [ ! -s $CONF/cert.pem ]; then
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=$(hostname)" \
       -addext "subjectAltName=DNS:$(hostname),DNS:$(hostname).local" -keyout $CONF/key.pem -out $CONF/cert.pem 2>/dev/null
@@ -138,7 +205,7 @@ service() {
   chown root:convwatch $CONF/key.pem && chmod 640 $CONF/key.pem && chmod 644 $CONF/cert.pem
   cat > /etc/systemd/system/convwatch.service <<U
 [Unit]
-Description=ConvWatch P25 monitor
+Description=ConvWatch radio monitor
 After=network.target
 StartLimitIntervalSec=0
 [Service]
@@ -228,17 +295,19 @@ U
 }
 
 set_password() {
-  [ -s $DATA/password ] && return 0
-  local a b
+  runuser -u convwatch -- python3 -B $SRC/server.py has-users && return 0
+  local a b who
   if [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
+    echo; echo "Create the administrator. Everyone else is added in the web page."
     while :; do
-      read -rsp $'\nChoose a ConvWatch password (8 or more characters): ' a < /dev/tty
+      read -rp $'\nAdministrator username [admin]: ' who < /dev/tty; who=${who:-admin}
+      read -rsp $'Choose a ConvWatch password (8 or more characters): ' a < /dev/tty
       read -rsp $'\nType it again: ' b < /dev/tty; echo
       [ "$a" = "$b" ] || { echo "Those did not match."; continue; }
-      printf '%s\n' "$a" | runuser -u convwatch -- python3 -B $SRC/server.py set-password && break
+      printf '%s\n' "$a" | runuser -u convwatch -- python3 -B $SRC/server.py set-password "$who" && break
     done
   else
-    echo "No password is set yet. Run: sudo convwatch password"
+    echo "There is no administrator yet. Run: sudo convwatch password <username>"
   fi
 }
 
@@ -263,7 +332,7 @@ update() {
   bash $SRC/install.sh apply   # the new version's own steps
 }
 
-apply() { packages; rtl_driver; decoder; service; systemctl restart convwatch convwatch-admin.path; }
+apply() { packages; rtl_driver; decoder; native; backup; service; systemctl restart convwatch convwatch-admin.path; }
 
 serial_setup() {
   command -v raspi-config >/dev/null || die "This step is only for a Raspberry Pi with an MMDVM hat."
@@ -331,6 +400,7 @@ case "${1:-install}" in
     trap 'rm -f $DATA/admin.request' EXIT
     case "$want" in
       update) task update do-update ;;
+      check) task check do-check ;;
       rtl-driver) task rtl-driver do-rtl-driver ;;
       serial-setup) task serial-setup do-serial-setup ;;
       tunnel-on) task tunnel-on do-tunnel-on ;;
@@ -340,11 +410,13 @@ case "${1:-install}" in
     esac ;;
   nightly) if grep -q '"auto_update": true' $DATA/settings.json 2>/dev/null; then task update do-update; fi ;;
   booted) status done booted "" ;;
-  update|rtl-driver|serial-setup|tunnel-on|tunnel-off) task "$1" "do-$1" ;;
+  check|update|rollback|rtl-driver|serial-setup|tunnel-on|tunnel-off) task "$1" "do-$1" ;;
   do-update) update ;;
+  do-check) check ;;
+  do-rollback) rollback ;;
   do-rtl-driver)
     if tv_holds && [ -f $DSD/.rtl-ref ]; then rtl_driver; systemctl restart convwatch; exit 0; fi # nothing to rebuild
-    packages; systemctl stop convwatch || true; rtl_driver force; decoder; systemctl start convwatch ;;
+    packages; systemctl stop convwatch || true; rtl_driver force; decoder; native; systemctl start convwatch ;;
   do-serial-setup) serial_setup ;;
   do-tunnel-on) tunnel_on ;;
   do-tunnel-off) tunnel_off ;;

@@ -1,4 +1,4 @@
-"""WebAuthn registration and sign-in, limited to what one-owner passkeys need."""
+"""WebAuthn registration and sign-in, limited to what ConvWatch needs."""
 import base64, hashlib, json, os, secrets, struct, threading, time
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -93,12 +93,16 @@ class Store:
             left = [p for p in self.load() if p["id"] != pid]
             self.write(self.path, json.dumps(left))
 
-    # One-time links are the only way to add a passkey, and only the local side can make one.
-    def make_link(self, host):
+    def drop_user(self, uid):
+        with self.mu:
+            self.write(self.path, json.dumps([p for p in self.load() if p.get("user") != uid]))
+
+    # A one-time link is the only way to add a passkey, and it belongs to one user.
+    def make_link(self, host, uid):
         token = secrets.token_urlsafe(24)
         with self.mu:
-            links = [x for x in self.load(self.links) if x["exp"] > time.time()][-4:]
-            links.append({"hash": hashlib.sha256(token.encode()).hexdigest(), "exp": time.time() + 900})
+            links = [x for x in self.load(self.links) if x["exp"] > time.time()][-19:]
+            links.append({"user": uid, "hash": hashlib.sha256(token.encode()).hexdigest(), "exp": time.time() + 900})
             self.write(self.links, json.dumps(links))
         return f"https://{host}/#enroll={token}"
 
@@ -106,7 +110,7 @@ class Store:
         h = hashlib.sha256(str(token).encode()).hexdigest()
         with self.mu:
             links = [x for x in self.load(self.links) if x["exp"] > time.time()]
-            ok = any(x["hash"] == h for x in links)
+            ok = next((x.get("user") for x in links if x["hash"] == h), None)
             if ok and use:
                 self.write(self.links, json.dumps([x for x in links if x["hash"] != h]))
         return ok
@@ -156,10 +160,11 @@ class Store:
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error, UnicodeDecodeError):
             raise Refused("The passkey reply was malformed.")
         with self.mu:
-            if not self.link_ok(token, use=True):
+            owner = self.link_ok(token, use=True)
+            if not owner:
                 raise Refused("That link expired or was already used. Make a new one.")
             ks = [p for p in self.load() if p["id"] != b64(cid)]
-            ks.append({"id": b64(cid), "key": b64(data[55 + n:end]), "count": count, "added": int(time.time()),
+            ks.append({"id": b64(cid), "user": owner, "key": b64(data[55 + n:end]), "count": count, "added": int(time.time()),
                        "name": str(body.get("name", "")).strip()[:40] or "Passkey"})
             self.write(self.path, json.dumps(ks))
 
@@ -180,4 +185,4 @@ class Store:
                 raise Refused("This passkey may have been copied, so sign-in was refused. Remove it and add it again.")
             p["count"], p["used"] = count, int(time.time())
             self.write(self.path, json.dumps(ks))
-        return p["id"]
+        return p

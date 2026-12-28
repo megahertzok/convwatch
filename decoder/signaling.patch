@@ -1,12 +1,12 @@
 diff --git a/src/protocol/p25/p25_lcw.c b/src/protocol/p25/p25_lcw.c
-index b338991..63b8a17 100644
+index b338991..ea2a14b 100644
 --- a/src/protocol/p25/p25_lcw.c
 +++ b/src/protocol/p25/p25_lcw.c
 @@ -1897,6 +1897,13 @@ p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irr
      /* Checked only from a hard RS decode that corrected every error: not a soft-erasure retry (spec 2.20), and not a
         caller's uncorrectable verdict (the CRC/FEC publication rule). */
      ctx.lc_hard = (uint8_t)(state->p25_p1_lcw_soft == 0U && irrecoverable_errors == 0U);
-+    if (ctx.lc_hard && ctx.lc_format != 0x00 && ctx.lc_format != 0x03) { /* ConvWatch: signaling inside voice */
++    if (ctx.lc_hard) { /* ConvWatch: every link control word, for its own log */
 +        DSD_FPRINTF(stderr, "\nCW-LC ");
 +        for (int i = 0; i < 9; i++) {
 +            DSD_FPRINTF(stderr, "%02X", (unsigned)convert_bits_into_output(&lcw_bits[i * 8], 8));
@@ -16,16 +16,36 @@ index b338991..63b8a17 100644
      ctx.closing = closing;
      ctx.ended_epoch = ended_epoch;
      /* The Source ID Extension is the next link control after its request: this one, whatever it is, takes the request
+diff --git a/src/protocol/p25/phase1/p25p1_mdpu.c b/src/protocol/p25/phase1/p25p1_mdpu.c
+index 83ab780..79508b7 100644
+--- a/src/protocol/p25/phase1/p25p1_mdpu.c
++++ b/src/protocol/p25/phase1/p25p1_mdpu.c
+@@ -721,4 +721,15 @@ processMPDU(dsd_opts* opts, dsd_state* state) {
+     p25_mpdu_decode_header_if_usable(opts, state, &ctx);
+     p25_mpdu_log_header_crc_error(&ctx);
+     p25_mpdu_dispatch_payload(opts, state, &ctx);
++    { /* ConvWatch: the whole packet, for its own log */
++        int len = P25_MPDU_R12_BYTES + ((ctx.mpdu_byte[6] & 0x7F) * (ctx.r34 ? 16 : P25_MPDU_R12_BYTES));
++        if (ctx.err[0] != 0) {
++            len = P25_MPDU_R12_BYTES;
++        }
++        DSD_FPRINTF(stderr, (ctx.err[0] == 0 && ctx.err[1] == 0) ? "\nCW-PDU " : "\nCW-BADPDU ");
++        for (int i = 0; i < len && i < 300 && i < (int)sizeof(ctx.mpdu_byte); i++) {
++            DSD_FPRINTF(stderr, "%02X", ctx.mpdu_byte[i]);
++        }
++        DSD_FPRINTF(stderr, "\n");
++    }
+ }
 diff --git a/src/protocol/p25/phase1/p25p1_tsbk.c b/src/protocol/p25/phase1/p25p1_tsbk.c
-index b457394..5a91fbd 100644
+index b457394..1f0f61b 100644
 --- a/src/protocol/p25/phase1/p25p1_tsbk.c
 +++ b/src/protocol/p25/phase1/p25p1_tsbk.c
 @@ -1157,6 +1157,13 @@ processTSBK(dsd_opts* opts, dsd_state* state) {
          const int outer_block_phase = err == 0 ? p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA) : p25_block_phase();
          tsbk_update_fec_counters(opts, state, err);
          crc_passed |= err == 0;
-+        if (err == 0) { /* ConvWatch reads these itself: on a conventional channel they come from radios */
-+            DSD_FPRINTF(stderr, "\nCW-TSBK ");
++        { /* ConvWatch reads these itself: on a conventional channel they come from radios */
++            DSD_FPRINTF(stderr, err == 0 ? "\nCW-TSBK " : "\nCW-BADTSBK ");
 +            for (int i = 0; i < 12; i++) {
 +                DSD_FPRINTF(stderr, "%02X", ctx.tsbk_byte[i]);
 +            }

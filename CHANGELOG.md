@@ -1,0 +1,39 @@
+# Release notes
+
+Newest first. ConvWatch shows this list under Settings, System.
+
+## 1.3 (2026-12-28)
+
+- New: monitor several channels. Up to about 1.9 MHz apart, one dongle hears them all at once. Farther apart, it scans, after showing you what scanning can miss.
+- New: use more than one RTL-SDR, and choose which channel goes on which dongle.
+- New: Playback page with a timeline. Play a whole conversation, one transmission after another.
+- New: users and roles. Limit people to certain channels, talkgroups or encryption keys. Your old password now belongs to the user "admin".
+- New: one-time 6-digit access codes for signing in through the public address.
+- New: signaling log with everything P25 radios send: affiliations, registrations, statuses, data packets, encryption sync, raw hex.
+- New: Motorola talk permit requests are recognized and tied to the call that follows.
+- New: MDC-1200 IDs, statuses and emergencies, and Quick Call II pages, on analog channels.
+- New: DMR basic privacy, set by key number on the channel.
+- New: release notes and a button to check for updates.
+- New: every update saves a backup first. "sudo convwatch rollback" returns to the version before.
+- Changed: settings are sorted into categories.
+- Changed: the call list leaves out calls that could not be decoded. Choose "Not decoded" under Type to see them.
+- Changed: unrecognized signaling moved from the call list to the signaling log.
+
+## 1.2 (2026-12-28)
+
+- New: emergency alarms without voice, status messages, pages and radio checks.
+- New: map of radio locations.
+- New: click any radio or talkgroup ID to name it. Key names show in the call log.
+- New: key table with hex and decimal key IDs, DES and ADP keys.
+- New: department name, logo, colors and light or dark theme.
+- New: install steps for Ubuntu, Fedora and the CentOS family.
+
+## 1.1 (2026-12-28)
+
+- New: DMR and analog channels, "any NAC", and sorting by talkgroup.
+- Fixed: the "Linux loaded its TV driver" loop. The dongle is taken back without a restart.
+- Fixed: a restart no longer signs everyone out.
+
+## 1.0 (2026-12-28)
+
+- First version: one P25 channel, AES-256 decoding, recordings, call log, live listening, Cloudflare tunnel with passkeys.

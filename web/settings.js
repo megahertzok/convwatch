@@ -1,0 +1,337 @@
+'use strict';
+// ---- settings: one category at a time
+let last = {};  // the newest /api/init reply
+const cats = [...document.querySelectorAll('.panes>[data-cat]')];
+const mayOpen = s => 'admin' in s.dataset ? me.admin : !s.dataset.perm || may(s.dataset.perm);
+function openSettings(want) {
+  const open = cats.filter(mayOpen), cur = open.find(s => s.dataset.cat === want) || open[0];
+  $('.cats').replaceChildren(...open.map(s => { const a = el('a', {href: '#settings/' + s.dataset.cat}, icon(s.dataset.icon), s.dataset.title); if (s === cur) a.setAttribute('aria-current', 'page'); return a; }));
+  for (const s of cats) s.hidden = s !== cur;
+  document.querySelectorAll('[data-admin]').forEach(e => { if (!e.dataset.cat) e.hidden = !me.admin; });
+  const tab = $('.cats [aria-current]'); $('.cats').scrollLeft = tab.offsetLeft - 20;
+  guard(refreshSettings)();
+}
+const showing = () => cats.find(s => !s.hidden)?.dataset.cat;
+async function refreshSettings() {
+  const c = showing();
+  if (c === 'storage') await loadStats(); else if (c === 'receivers' && !last.public) await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') await drawNotes();
+}
+function fill(form, s) { for (const i of form.elements) if (i.name in s && i.type !== 'radio') i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
+function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }
+function onForm(id, fn) {
+  const f = typeof id === 'string' ? $(id) : id, err = f.querySelector('.err');
+  f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; const b = e.submitter; if (b) b.disabled = true; try { await fn(f); } catch (x) { err.textContent = x.message; } finally { if (b) b.disabled = false; } };
+}
+function openDialog(id, title, save, remove) {  // the shape every editor shares
+  const d = $(id), f = d.querySelector('form'), rm = f.querySelector('.remove'); f.reset(); f.querySelector('.err').textContent = ''; f.querySelector('h2').textContent = title;
+  f.querySelector('.cancel').onclick = () => d.close();
+  if (rm) { rm.hidden = !remove; rm.onclick = async () => { try { if (await remove() === false) return; d.close(); await init(); } catch (x) { f.querySelector('.err').textContent = x.message; } }; }
+  onForm(f, async () => { if (await save(f) === false) return; d.close(); await init(); });
+  d.showModal(); return f;
+}
+const item = (title, sub, look, ...buttons) => el('div', {className: 'item ' + look}, el('div', {}, el('b', {textContent: title}), ...[sub].flat().filter(Boolean).map(t => el('small', {textContent: t}))), el('div', {className: 'row'}, ...buttons));
+const button = (text, fn) => { const b = el('button', {type: 'button', textContent: text}); b.onclick = guard(async () => fn()); return b; };
+
+// ---- channels
+const MODES = {p25: 'P25', dmr: 'DMR', both: 'P25 and DMR', analog: 'Analog FM'};
+const recvName = r => r.source === 'mmdvm' ? 'MMDVM on ' + r.modem_port : 'RTL-SDR ' + (r.device.length > 2 ? 'serial ' : 'number ') + r.device;
+function settingsState() { if (me.admin && showing() === 'channels') drawChannelList(); }
+function drawChannelList() {
+  $('#chanlist').replaceChildren(...S.channels.map(c => {
+    const {rows} = c.enabled ? channelState(c) : {rows: [{main: 'Turned off', sub: ''}]}, r = S.receivers.find(x => x.id === c.receiver);
+    const now = rows.map(x => [x.main].flat().map(p => p.textContent ?? p).join('')).join(' / ') + (rows[0].sub ? ', ' + rows[0].sub : '');
+    return item(c.name, [`${c.frequency_mhz.toFixed(4)} MHz, ${MODES[c.mode]}` + (c.priority ? ', priority' : '') + (S.receivers.length > 1 && r ? ', ' + recvName(r) : ''), now], c.enabled ? '' : 'off', button('Edit', () => editChannel(c)));
+  }));
+  if (!S.channels.length) $('#chanlist').append(el('p', {className: 'hint', textContent: 'Add the output frequency of the repeater you want to hear.'}));
+}
+// Says plainly what a set of channels costs. Used for the saved set and for one being edited.
+function planText(plan, name, draft) {
+  return plan.filter(p => p.stops.length && p.stops.flat().length > 1).map(p => {
+    const r = S.receivers.find(x => x.id === p.receiver), who = S.receivers.length > 1 && r ? recvName(r) : 'This receiver', all = p.stops.flat().length;
+    if (!p.hops) return el('div', {className: 'plan ok'}, el('b', {textContent: `${who} hears all ${all} channels at once, nothing missed`}), el('p', {textContent: `They fit inside ${p.span_mhz.toFixed(2)} MHz, so the receiver never has to retune. Calls at the same time are all recorded.`}));
+    const lap = state.tuners[p.receiver]?.lap_ms, ms = !draft && lap || p.lap_ms;
+    const box = el('div', {className: 'plan warn'}, el('b', {textContent: `${who} has to scan`}),
+      el('p', {textContent: `The channels span ${p.span_mhz.toFixed(1)} MHz and one RTL-SDR hears about 1.9 MHz at a time. It will hop between these groups:`}),
+      el('ol', {}, ...p.stops.map(s => el('li', {textContent: s.map(name).join(', ') + (s.length > 1 ? ' (heard together)' : '')}))),
+      el('ul', {}, ...[`While it follows a call in one group, calls in the other groups are missed completely.`,
+        `A full round takes ${!draft && lap ? '' : 'about '}${(ms / 1000).toFixed(2)} s with no calls${!draft && lap ? ', measured' : ''}, so the first fraction of a second of a call can be cut.`,
+        `An encrypted call can lose up to half a second more, because its key information is sent at the start and then only every 0.36 s.`,
+        `Short bursts such as an emergency alarm, status or MDC ID can slip by between visits. Do not count on scanning for those.`].map(t => el('li', {textContent: t}))),
+      el('p', {}, el('strong', {textContent: 'Recommended: '}), 'a second RTL-SDR (often under $40) for the far group, or fewer groups. Mark the channel that matters most as priority and it is visited between all the others.'));
+    return box;
+  });
+}
+function editChannel(c) {
+  const fresh = !c, d = $('#chan-dialog'); let plan = null;
+  const f = openDialog('#chan-dialog', fresh ? 'Add channel' : 'Edit channel', async f => {
+    const box = f.querySelector('.planpreview [type=checkbox]');
+    await preview(); if (plan?.ask && !(f.querySelector('.planpreview [type=checkbox]')?.checked || box?.checked)) throw new Error('Read the scanning drawbacks above and tick the box to accept them.');
+    await api('channels', {channel: value(), accept: !!plan?.ask}); toast('Channel saved');
+  }, fresh ? null : async () => { if (!confirm(`Remove ${c.name}? Its recorded calls stay in the log.`)) return false; await api('channels/remove', {id: c.id}); });
+  f.elements.receiver.replaceChildren(...S.receivers.map(r => el('option', {value: r.id, textContent: recvName(r)}))); f.elements.receiver.parentElement.hidden = S.receivers.length < 2;
+  const v = c || {name: '', frequency_mhz: '', enabled: true, priority: false, mode: 'p25', nac: '', color_code: '', slot: 'both', bp_key: '', tone: '', squelch: 'auto', squelch_margin: 0, analog_width: 'wide', modulation: 'c4fm', receiver: S.receivers[0].id};
+  fill(f, {...v, nac_any: !v.nac});
+  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, receiver: +o.receiver, id: c?.id || 0}; };
+  const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; };
+  async function preview() {
+    const box = f.querySelector('.planpreview'), kept = box.querySelector('[type=checkbox]')?.checked;
+    if (!(parseFloat(f.elements.frequency_mhz.value) >= 24)) { plan = null; return box.replaceChildren(); }
+    try { plan = await api('plan', {channel: value()}); } catch (e) { plan = null; return box.replaceChildren(); }
+    if (!d.open) return;
+    const mine = plan.plan.filter(p => p.receiver === +f.elements.receiver.value); box.replaceChildren(...planText(mine, id => plan.names[id], true));
+    if (plan.ask) box.append(el('label', {className: 'check'}, el('input', {type: 'checkbox', checked: !!kept}), ' I understand that some transmissions could be missed'));
+  }
+  f.oninput = e => { shape(); if (e.target.closest('.planpreview')) return; clearTimeout(f.t); f.t = setTimeout(preview, 350); };
+  shape(); if (!fresh) preview(); f.elements.name.focus();
+}
+$('#addchan').onclick = () => editChannel();
+
+// ---- receivers
+function editReceiver(r, preset) {
+  const f = openDialog('#recv-dialog', r ? 'Edit receiver' : 'Add receiver', async f => {
+    const o = {...read(f), id: r?.id || 0};
+    const p = await api('plan', {receiver: o}); if (p.ask && !confirm('With this change a receiver has to scan and some transmissions could be missed. Save it?')) return false;
+    await api('receivers', {receiver: o, accept: p.ask}); toast('Receiver saved');
+  }, r && S.receivers.length > 1 ? async () => { if (!confirm('Remove this receiver?')) return false; await api('receivers/remove', {id: r.id}); } : null);
+  fill(f, {source: 'rtl', device: String(S.receivers.length), gain: 0, ppm: 0, auto_ppm: false, bias_tee: false, modem_port: '', modem_baud: 115200, modem_offset: 0, modem_level: 50, modem_invert: false, ...r, ...preset});
+  const shape = () => f.querySelectorAll('[data-source]').forEach(e => e.hidden = e.dataset.source !== f.elements.source.value); f.oninput = shape; shape();
+}
+$('#addrecv').onclick = () => editReceiver();
+function drawReceivers() {
+  $('#recvlist').replaceChildren(...S.receivers.map(r => { const on = S.channels.filter(c => c.receiver === r.id && c.enabled).map(c => c.name), t = state.tuners[r.id];
+    return item(recvName(r), [on.length ? 'Hears ' + on.join(', ') : 'No channels yet', t?.dropped > 50 ? 'This computer is not keeping up: some samples were dropped. Monitor fewer channels.' : ''], '', button('Edit', () => editReceiver(r))); }));
+}
+let modems = [];
+async function hardware() {
+  const h = await api('hardware'), rows = [];
+  const add = (name, text, problem, btn, fn) => rows.push(el('div', {className: problem ? 'problem' : ''}, icon(name), el('div', {}, el('span', {textContent: text[0]}), el('small', {textContent: text[1]})), ...(btn ? [button(btn, fn)] : [])));
+  const same = {}; for (const d of h.rtl) same[d.serial] = (same[d.serial] || 0) + 1;
+  const used = S.receivers.filter(r => r.source === 'rtl').map(r => r.device), spare = S.receivers.find(r => !S.channels.some(c => c.receiver === r.id));
+  for (const d of h.rtl) {
+    const id = d.serial && same[d.serial] === 1 && /^[A-Za-z0-9_-]{1,32}$/.test(d.serial) ? (/^[0-9]{1,7}$/.test(d.serial) ? String(d.index) : d.serial) : String(d.index);
+    const mine = used.includes(id) || used.includes(String(d.index)) || used.includes(d.serial), text = `RTL-SDR number ${d.index}` + (d.serial ? `, serial ${d.serial}` : '');
+    if (d.problem) add('usb', [d.name, d.problem], true, 'Fix driver', () => task('rtl-driver'));
+    else add('usb', [d.name, text + (mine ? ', in use' : '')], false, mine ? '' : 'Use this', () => editReceiver(spare, {source: 'rtl', device: id}));
+  }
+  if (!h.rtl.length) add('usb', ['No RTL-SDR dongle found', 'Plug it in, then scan again.'], S.receivers.some(r => r.source === 'rtl'));
+  else if (!h.driver) add('usb', ['RTL-SDR driver not installed', 'ConvWatch needs its own copy for current dongles.'], true, 'Install driver', () => task('rtl-driver'));
+  if (h.rtl.length > 1 && Object.values(same).some(n => n > 1)) add('usb', ['Two dongles share a serial number', 'Their numbers can swap after a restart. Give one a new serial with rtl_eeprom -s.'], true);
+  for (const m of modems) m.error ? add('chip', [m.port, m.error], true) : add('chip', [m.name, `${m.port} at ${m.baud}` + (m.in_use ? ', in use now' : '')], false, m.in_use ? '' : 'Use this', () => editReceiver(spare, {source: 'mmdvm', modem_port: m.port, modem_baud: m.baud}));
+  if (h.header.pi && !h.header.ready) add('chip', ['GPIO serial port is off', 'Only needed for an MMDVM hat. Turning it on disables Bluetooth on the Pi.'], false, 'Turn on', async () => { if (confirm('Turn on the GPIO serial port for an MMDVM hat? This disables Bluetooth and needs a restart.')) await task('serial-setup'); });
+  if (h.rtl.some(d => !d.problem) && h.driver) add('usb', ['RTL-SDR driver installed', 'Version ' + h.driver], false, 'Reinstall driver', () => task('rtl-driver'));
+  $('#found').replaceChildren(...rows); $('#ports').replaceChildren(...h.ports.map(p => el('option', {value: p})));
+}
+$('#scan').onclick = guard(async () => { const b = $('#scan'); b.disabled = true; b.textContent = 'Scanning'; try { modems = await api('probe', {}); await hardware(); toast(modems.some(m => m.name) ? 'Found an MMDVM board' : 'Scan finished. No MMDVM board answered.'); } finally { b.disabled = false; b.textContent = 'Scan for hardware'; } });
+
+// ---- keys
+const TYPES = {aes256: ['AES-256', 64], des: ['DES-OFB / DES-XL', 16], adp: ['ADP / ARC4', 10]};
+async function drawKeys() {
+  $('#keywrap').hidden = !keys.length; $('#keys-empty').hidden = !!keys.length;
+  const cell = (l, v) => { const t = el('td', {textContent: v}); t.dataset.l = l; return t; };
+  $('#keys').replaceChildren(...keys.map(k => {
+    if (last.public) return el('tr', {}, el('td', {textContent: k.label || 'No name'}), cell('Hex', k.kid), cell('Decimal', parseInt(k.kid, 16)), cell('Type', TYPES[k.type][0]), cell('Calls', k.calls), cell('Last', k.last ? when(k.last) : 'Never'), el('td'));
+    const edit = el('button', {type: 'button', textContent: 'Edit'}), rm = el('button', {type: 'button', textContent: 'Remove'});
+    edit.onclick = () => keyDialog(k);
+    rm.onclick = guard(async () => { if (!confirm(`Remove ${k.label || 'key ' + k.kid}? Calls using it will be muted until you enter it again.`)) return; await api('keys/remove', {kid: k.kid}); await init(); toast('Key removed'); });
+    return el('tr', {}, el('td', {textContent: k.label || 'No name'}), cell('Hex', k.kid), cell('Decimal', parseInt(k.kid, 16)), cell('Type', TYPES[k.type][0]), cell('Calls', k.calls), cell('Last', k.last ? when(k.last) : 'Never'), el('td', {}, edit, rm));
+  }));
+}
+// The two ID boxes always show the same number, so a wrong guess about hex or decimal is visible at once.
+function keyDialog(k = {}) {
+  const d = $('#key-dialog'), f = d.querySelector('form'), e = f.elements, err = f.querySelector('.err'), editing = !!k.key || (k.kid && keys.some(x => x.kid === k.kid));
+  f.reset(); err.textContent = ''; e.key.type = 'password';
+  $('#key-title').textContent = editing ? 'Edit key' : 'Add key'; $('#key-another').hidden = editing;
+  $('#key-label').textContent = editing ? 'New key (leave blank to keep the current one)' : 'Key';
+  if (k.kid) { e.hex.value = k.kid; e.dec.value = parseInt(k.kid, 16); e.label.value = k.label || ''; }
+  if (k.type) e.type.value = k.type;
+  const help = () => {
+    const h = e.hex.value.trim(), n = parseInt(h, 16), same = h && n < 10;
+    $('#kid-help').textContent = !h ? 'Type the ID in either box and the other fills in. Letters A to F mean it is hex. Use the KID, not the CKR or slot number.'
+      : same ? `ID ${n} is the same in hex and decimal.` : `Hex ${hex(n, 4)} is decimal ${n}. If your software shows ${/^[0-9]+$/.test(h) ? `"${h}" and calls it decimal, type it in the decimal box` : 'a different number, check which box you used'}.`;
+  };
+  e.hex.oninput = () => { const v = e.hex.value = e.hex.value.toUpperCase().replace(/^0X/, '').replace(/[^0-9A-F]/g, '').slice(0, 4); e.dec.value = v ? parseInt(v, 16) : ''; help(); };
+  e.dec.oninput = () => { const v = e.dec.value = e.dec.value.replace(/\D/g, ''); const n = parseInt(v, 10); e.hex.value = v && n <= 65535 ? hex(n, 4) : ''; help(); if (n > 65535) $('#kid-help').textContent = 'The largest key ID is 65535.'; };
+  const count = () => {
+    const v = e.key.value.replace(/[\s:,-]/g, '').replace(/^0x/i, ''), bad = v.replace(/[0-9a-f]/gi, ''), fit = Object.entries(TYPES).find(t => t[1][1] === v.length);
+    if (fit && !bad) e.type.value = fit[0];
+    const need = TYPES[e.type.value][1];
+    $('#key-help').textContent = !v ? (editing ? '' : `${need} hex digits. Spaces and dashes are fine.`) : bad ? `"${bad[0]}" is not a hex digit. Keys use only 0 to 9 and A to F.` : v.length === need ? `${need} digits, looks right for ${TYPES[e.type.value][0]}.` : `${v.length} of ${need} digits.`;
+  };
+  e.key.oninput = e.type.onchange = count; help(); count();
+  f.onsubmit = async ev => {
+    ev.preventDefault(); err.textContent = '';
+    try {
+      const r = await api('keys/add', {kid: e.hex.value, label: e.label.value, type: e.type.value, key: e.key.value, ...(editing ? {replace: k.kid} : {})});
+      await init(); toast(`Key ${r.kid} saved`);
+      if (ev.submitter?.value === 'another') { const t = e.type.value; keyDialog({type: t}); } else d.close();
+    } catch (x) { err.textContent = x.message; }
+  };
+  if (!d.open) d.showModal();
+  (k.kid ? e.label : e.label).focus();
+}
+$('#addkey').onclick = () => keyDialog();
+$('#key-cancel').onclick = () => $('#key-dialog').close();
+$('#key-dialog').addEventListener('close', () => $('#key-dialog form').reset());
+async function drawMissing() {
+  if (last.public) return;
+  const calls = await api('calls?type=nokey'), seen = new Map();
+  for (const c of calls) if (c.kid && !keys.some(k => parseInt(k.kid, 16) === c.kid)) seen.set(c.kid, c.alg);
+  $('#missing').replaceChildren(...(seen.size ? [el('p', {textContent: 'Heard on the air without a key:'}), el('div', {className: 'row'}, ...[...seen].map(([kid, a]) => {
+    const b = el('button', {type: 'button', textContent: `Add ${hex(kid, 4)} (${alg(a)})`}), t = {0x84: 'aes256', 0x25: 'aes256', 0x81: 'des', 0x9F: 'des', 0x22: 'des', 0xAA: 'adp', 0x21: 'adp'}[a];
+    b.onclick = () => keyDialog({kid: hex(kid, 4), type: t}); return b;
+  }))] : []));
+}
+
+// ---- system tasks
+const TASKS = {check: 'Checking GitHub for updates', update: 'Updating ConvWatch', 'rtl-driver': 'Repairing the RTL-SDR driver', 'serial-setup': 'Setting up the GPIO serial port', reboot: 'Restarting the server', 'tunnel-on': 'Starting the Cloudflare tunnel', 'tunnel-off': 'Turning off the tunnel'};
+function drawAdmin(a) {
+  $('#ver').textContent = `Version ${a.version || 'unknown'}.` + (a.checked ? ` Last checked ${when(a.checked)}.` : '');
+  const busy = a.requested || (a.state === 'running' && a.action), box = $('#task'), failed = a.state === 'failed';
+  watchTask.busy = !!busy; box.hidden = !busy && !failed && !a.reboot;
+  $('#task-title').textContent = busy ? TASKS[a.requested || a.action] || 'Working' : failed ? 'Last system task failed' : 'Restart needed';
+  $('#task-text').textContent = busy ? 'You can leave this page. The work continues on the server.' : failed ? a.message : 'The server must restart to finish.';
+  box.querySelector('button')?.remove();
+  if (!busy && a.reboot) { const b = el('button', {className: 'primary', textContent: 'Restart the server'}); b.style.justifySelf = 'start'; b.onclick = guard(async () => { if (confirm('Restart the server now? Monitoring stops for a minute or two.')) await task('reboot'); }); $('#task-text').after(b); }
+  $('#task-log').hidden = !a.log || (!busy && !failed); $('#task-log').textContent = a.log || ''; $('#task-log').scrollTop = 1e9;
+  return busy;
+}
+async function task(action) { await api('admin', {action}); drawAdmin({...await api('admin'), requested: action}); watchTask(); }
+function watchTask() {
+  clearTimeout(watchTask.t);
+  watchTask.t = setTimeout(async () => { try { const a = await api('admin'); if (watchTask.v && a.version !== watchTask.v) return location.reload(); if (!drawAdmin(a)) { toast(a.state === 'failed' ? 'That did not work. Details are under Settings.' : 'Done'); await init(); return refreshSettings(); } } catch {} watchTask(); }, 2500);
+}
+
+
+// ---- users and roles
+function handOut(text, value) { const b = $('#handout'); b.hidden = false; b.querySelector('span').textContent = text; b.querySelector('input').value = value; b.querySelector('input').select(); b.querySelector('button').onclick = guard(async () => { await navigator.clipboard.writeText(value); toast('Copied'); }); }
+function drawPeople(d) {
+  const role = id => d.roles.find(r => r.id === id), HOW = {password: 'with a password', passkey: 'with a passkey', code: 'with a code'};
+  $('#userlist').replaceChildren(...d.users.map(u => {
+    const code = d.codes.find(c => c.user === u.id), n = d.passkeys.filter(p => p.user === u.id).length, btn = [];
+    if (!u.off && !role(u.role)?.admin && S.public_host) btn.push(code ? button('Cancel code', async () => { await api('codes/cancel', {user: u.id}); await init(); }) : button('Access code', () => makeCode(u)));
+    if (!u.off && S.public_host && !d.public) btn.push(button('Passkey link', async () => handOut(`${u.name}: open this link on the device to add, within 15 minutes. It works once.`, (await api('passkeys/link', {user: u.id})).link)));
+    if (!d.public) btn.push(button('Edit', () => editUser(u)));
+    return item(u.name + (u.id === me.id ? ' (you)' : ''), [[u.off ? 'Turned off' : role(u.role)?.name || 'No role', n ? `${n} passkey${n > 1 ? 's' : ''}` : '', u.password ? '' : 'no password'].filter(Boolean).join(', '), (u.seen ? `Last signed in ${when(u.seen)} ${HOW[u.how] || ''}` : 'Never signed in') + (code ? `. Code waiting until ${when(code.exp)}` : '')], u.off ? 'off' : '', ...btn);
+  }));
+  $('#rolelist').replaceChildren(...d.roles.map(r => {
+    const lim = (v, one, many) => v == null ? '' : v.length ? `${v.length} ${v.length > 1 ? many : one}` : `no ${many}`;
+    const text = r.fixed ? 'Everything, including keys, users and settings' : [r.perms.map(p => d.perms[p].toLowerCase()).join(', ') || 'nothing yet', ['channels', 'tgs', 'keys'].some(k => r[k] != null) ? 'Limited to ' + [lim(r.channels, 'channel', 'channels'), lim(r.tgs, 'talkgroup', 'talkgroups'), lim(r.keys, 'key', 'keys')].filter(Boolean).join(', ') : ''].filter(Boolean);
+    return item(r.name, text, '', ...(r.fixed || d.public ? [] : [button('Edit', () => editRole(r))]));
+  }));
+}
+function editUser(u) {
+  const f = openDialog('#user-dialog', u ? 'Edit user' : 'Add user', async f => {
+    const o = read(f), r = await api('users', {...o, id: u?.id || ''}); toast('User saved'); return void r;
+  }, u && u.id !== me.id ? async () => { if (!confirm(`Remove ${u.name}? They are signed out at once and their passkeys stop working.`)) return false; await api('users/remove', {id: u.id}); } : null);
+  f.elements.role.replaceChildren(...last.roles.map(r => el('option', {value: r.id, textContent: r.name}))); fill(f, {role: 'listener', off: false, ...u, password: ''});
+  f.querySelector('.pwlabel').textContent = !u ? 'Password (leave blank for remote sign-in only)' : u.password ? 'New password (leave blank to keep the current one)' : 'Password (leave blank for remote sign-in only)';
+  f.elements.off.parentElement.hidden = !u || u.id === me.id;
+}
+function makeCode(u) {
+  openDialog('#code-dialog', 'Access code for ' + u.name, async f => {
+    const r = await api('codes/new', {user: u.id, minutes: +f.elements.minutes.value}); await init();
+    handOut(`One-time code for ${u.name}, to use at ${r.url}. It is shown only now.`, r.code.slice(0, 3) + ' ' + r.code.slice(3));
+  });
+}
+async function editRole(r) {
+  const heard = await api('talkgroups');
+  const f = openDialog('#role-dialog', r ? 'Edit role' : 'Add role', async f => {
+    const o = {id: r?.id || '', name: f.elements.name.value, perms: [...f.querySelectorAll('.perms :checked')].map(i => i.value)};
+    for (const s of f.querySelectorAll('[data-scope]')) {
+      const v = [...s.querySelectorAll('.checks :checked')].map(i => i.value), more = s.querySelector('.extra input')?.value.split(/[\s,]+/).filter(Boolean) || [];
+      if (more.some(x => !/^\d+$/.test(x))) throw new Error('Talkgroup IDs are numbers, separated by commas.');
+      o[s.dataset.scope] = s.querySelector('.all').checked ? null : [...v, ...more];
+    }
+    await api('roles', o); toast('Role saved');
+  }, r && !r.builtin ? async () => { if (!confirm(`Remove the role ${r.name}?`)) return false; await api('roles/remove', {id: r.id}); } : null);
+  f.elements.name.value = r?.name || '';
+  const tick = (value, text, on) => el('label', {className: 'check'}, el('input', {type: 'checkbox', value, checked: on}), ' ' + text);
+  f.querySelector('.perms').replaceChildren(...Object.entries(last.perms).map(([k, t]) => tick(k, t, r ? r.perms.includes(k) : ['live', 'recordings', 'clear'].includes(k))));
+  const lists = {channels: S.channels.map(c => [c.id, c.name]), tgs: heard.sort((a, b) => a.id - b.id).map(t => [t.id, names.tg[t.id] ? `${names.tg[t.id]} (${t.id})` : t.id]), keys: [...keys.map(k => [k.kid, k.label || 'Key ' + k.kid]), ['BP', 'DMR basic privacy']]};
+  for (const s of f.querySelectorAll('[data-scope]')) {
+    const have = r?.[s.dataset.scope] ?? null, all = s.querySelector('.all'), list = lists[s.dataset.scope], extra = s.querySelector('.extra');
+    s.querySelector('.checks').replaceChildren(...list.map(([v, t]) => tick(v, t, !!have?.map(String).includes(String(v)))));
+    if (extra) extra.querySelector('input').value = (have || []).filter(v => !list.some(x => String(x[0]) === String(v))).join(', ');
+    const shape = () => { s.querySelector('.checks').hidden = all.checked; if (extra) extra.hidden = all.checked; }; all.checked = have === null; all.onchange = shape; shape();
+  }
+}
+$('#adduser').onclick = () => editUser(); $('#addrole').onclick = guard(() => editRole());
+
+// ---- signaling log
+const sq = extra => new URLSearchParams({...Object.fromEntries(new FormData($('#sig-filters'))), ...extra});
+let sigOldest = null, sigShown = 0;
+function sigRow(r) {
+  const t = el('td', {}, el('b', {textContent: r.title})), from = el('td'), to = el('td'), type = r.kind === 'MDC' ? 'mdc' : 'radio';
+  if (r.confidence) { const c = el('span', {className: 'tag t-dim', textContent: r.confidence + ' confidence', title: r.basis}); t.append(' ', c, el('small', {textContent: r.basis})); }
+  if (!r.crc) t.append(' ', el('span', {className: 'tag t-no', textContent: 'CRC failed'}));
+  if (r.call_id) t.append(el('small', {textContent: 'Followed by a voice call from the same radio'}));
+  if (r.src) { from.append(idButton(type, r.src)); if (names[type][r.src]) from.append(el('small', {textContent: showId(type, r.src)})); }
+  if (r.tgt) to.append(idButton(r.to_radio ? type : 'tg', r.tgt));
+  const facts = [r.kind, r.op != null ? 'opcode ' + hex(r.op, 2) : '', r.maker && r.maker !== 'Standard' ? r.maker : r.mfid > 1 ? 'maker ' + hex(r.mfid, 2) : '', r.nac != null ? 'NAC ' + hex(r.nac, 3) : '', S.channels.length > 1 ? chanName(r.chan) : '', r.times > 1 ? 'sent ' + r.times + ' times' : ''].filter(Boolean).join(', ');
+  from.dataset.l = 'From'; to.dataset.l = 'To';
+  const tr = el('tr', {}, el('td', {textContent: when(r.at)}), t, from, to, el('td', {}, el('small', {textContent: facts}), ...(r.raw ? [el('code', {textContent: r.raw.replace(/(..)(?=.)/g, /\s/.test(r.raw) || r.kind === 'Tones' ? '$1' : '$1 ')})] : [])));
+  tr.dataset.id = r.id; return tr;
+}
+async function loadSignals(more) {
+  if (!more && sigShown > 100) return;  // someone is reading further down
+  const rows = await api('signals?' + sq(more ? {before: sigOldest} : {})), body = $('#signals');
+  if (!more) { body.replaceChildren(); sigShown = 0; }
+  body.append(...rows.map(sigRow)); sigShown += rows.length; if (rows.length) sigOldest = rows.at(-1).id;
+  $('#sig-more').hidden = rows.length < 100; $('#sigwrap').hidden = !sigShown; $('#sig-empty').hidden = !!sigShown; $('#sig-export').href = 'api/signals.csv?' + sq();
+}
+$('#sig-filters').oninput = () => { sigShown = 0; clearTimeout(loadSignals.t); loadSignals.t = setTimeout(guard(() => loadSignals()), 250); };
+$('#sig-filters').onsubmit = e => e.preventDefault(); $('#sig-more').onclick = guard(() => loadSignals(true));
+$('#showlog').onclick = guard(async () => { const p = $('#log'); p.textContent = (await api('log?chan=' + $('#log-chan').value)).lines.join('\n') || 'The log is empty.'; p.hidden = false; p.scrollTop = p.scrollHeight; });
+
+// ---- the smaller forms
+const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); toast(msg); };
+onForm('#f-store', f => saveSettings(f, 'Limits saved')); onForm('#f-scan', f => saveSettings(f, 'Scanning saved'));
+onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme}); toast('Appearance saved'); });
+$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value}); };
+$('#logo-file').onchange = async e => {
+  const file = e.target.files[0], err = $('#f-look .err'); err.textContent = ''; if (!file) return;
+  try { const image = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); }); setLook((await api('logo', {image})).look); toast('Logo saved'); } catch (x) { err.textContent = x.message || 'That file could not be read.'; } e.target.value = '';
+};
+$('#logo-remove').onclick = guard(async () => { setLook((await api('logo', {})).look); toast('Logo removed'); });
+onForm('#f-pass', async f => { await api('password', read(f)); f.reset(); toast('Password changed'); });
+onForm('#f-public', async f => { await api('tunnel', {on: true, ...read(f)}); f.token.value = ''; await init(); watchTask(); toast('Turning on. Progress is under System.'); });
+onForm('#f-update', () => task('update'));
+$('#check').onclick = guard(() => task('check'));
+async function drawNotes() {
+  const {notes, version} = await api('notes');
+  const fresh = notes.filter(n => n.available), box = n => el('details', {className: n.available ? 'fresh' : '', open: n === notes[0]}, el('summary', {}, el('b', {textContent: 'Version ' + n.version}), ` ${n.date} `, ...(n.available ? [el('span', {className: 'tag t-ok', textContent: 'Not installed yet'})] : n.version === version ? [el('span', {className: 'tag t-dim', textContent: 'Installed'})] : [])),
+    el('ul', {}, ...n.items.map(t => { const m = t.match(/^(New|Fixed|Changed): (.*)$/s); return el('li', {}, ...(m ? [el('b', {textContent: m[1]}), ' ' + m[2]] : [t])); })));
+  $('#notes').replaceChildren(...notes.map(box)); $('#f-update .primary').hidden = false;
+  $('#avail').textContent = fresh.length ? `Version ${fresh[0].version} is ready to install.` : last.admin.behind ? 'A small update is ready to install.' : last.admin.checked ? 'You have the newest version.' : '';
+}
+$('#f-update').auto_update.onchange = guard(async e => { S = await api('settings', {auto_update: e.target.checked}); toast(S.auto_update ? 'Nightly updates on' : 'Nightly updates off'); });
+$('#showkey').onchange = e => $('#key-dialog form').elements.key.type = e.target.checked ? 'text' : 'password';
+for (const b of document.querySelectorAll('.signout')) b.onclick = guard(async () => { await api('logout', {}); location.reload(); });
+$('#restart').onclick = guard(async () => { await api('restart', {}); toast('Decoders restarting'); });
+$('#tunnel-off').onclick = guard(async () => { if (!confirm('Turn off remote access?')) return; await api('tunnel', {on: false}); watchTask(); toast('Turning off'); });
+$('#addpass').onclick = guard(async () => {
+  if (last.public) { try { await createPasskey((await api('passkeys/self', {})).token, ''); } catch (e) { throw new Error(pkError(e)); } await init(); return toast('Passkey saved on this device'); }
+  $('#enroll-link').value = (await api('passkeys/link', {user: me.id})).link; $('#enroll').hidden = false; $('#enroll-link').select();
+});
+$('#copylink').onclick = guard(async () => { await navigator.clipboard.writeText($('#enroll-link').value); toast('Link copied'); });
+function drawAccount(d) {
+  $('#me-name').textContent = me.name; $('#me-role').textContent = 'Role: ' + me.role;
+  const mine = d.passkeys.filter(p => p.user === me.id);
+  $('#passkeys').replaceChildren(...mine.map(p => el('li', {}, el('span', {textContent: `${p.name}, ` + (p.used ? 'last used ' + when(p.used) : 'not used yet')}), button('Remove', async () => { if (!confirm(`Remove "${p.name}"? That device is signed out at once.`)) return; await api('passkeys/remove', {id: p.id}); await init(); }))));
+  const can = d.public || me.admin && S.public_host; $('#addpass').hidden = !can;
+  $('#pk-none').textContent = mine.length ? '' : can ? 'None yet.' : me.admin ? 'Passkeys are for the public address. Set up remote access first.' : 'Passkeys are for the public address. Sign in there with a code, or ask the administrator for a link.';
+}
+function drawSettings(d) {
+  last = d; drawAccount(d);
+  if (!me.admin) return;
+  drawChannelList(); $('#planbox').replaceChildren(...planText(d.plan, chanName)); drawReceivers(); drawKeys(); drawPeople(d);
+  $('#f-scan').hidden = !d.plan.some(p => p.hops);
+  const t = d.admin.tunnel; $('#f-public').public_host.value = S.public_host;
+  $('#pub-state').textContent = t === 'on' ? `Tunnel is on for https://${S.public_host}. Signing in there needs a passkey or a one-time code.` : t === 'down' ? 'The tunnel is set up but not running. Run "sudo convwatch status" on the server.' : 'Off. This is optional. ConvWatch works fully on your own network without it.';
+  $('#tunnel-off').hidden = !t || t === 'off';
+  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; drawSettings.done = true; }
+  watchTask.v ??= d.admin.version; if (drawAdmin(d.admin)) watchTask();
+}
+
+onForm('#login', async f => { await api('login', {username: f.username.value, password: f.password.value}); f.reset(); await enter(); });
+init().then(() => { connect(); route(); }).catch(e => { if ($('#login').hidden && $('#passkey').hidden) document.body.prepend(el('p', {className: 'empty', textContent: 'Cannot reach ConvWatch: ' + e.message})); });

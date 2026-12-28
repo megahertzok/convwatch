@@ -11,12 +11,14 @@ HELP = """Usage: sudo convwatch <command>
   restart           Restart ConvWatch
   logs              Follow the service log (Ctrl-C to stop)
   url               Show the web addresses
-  password          Set a new web password and sign everyone out
+  password [user]   Set a password. Without a name: the administrator
+  users             List who can sign in
   update            Update from GitHub now
+  rollback          Go back to the version before the last update
   driver            Reinstall the RTL-SDR driver
   tunnel            Optional: set up remote access through Cloudflare
   tunnel off        Turn remote access off
-  passkey           Make a one-time link that adds a passkey
+  passkey [user]    Make a one-time link that adds a passkey
   passkeys          List passkeys
   passkeys remove N Remove passkey number N"""
 
@@ -55,7 +57,7 @@ def urls():
     found = [f"https://{ip}:8443" for ip in out("hostname", "-I").split() if ":" not in ip]
     host = data("settings.json", {}).get("public_host")
     if host and run("systemctl", "is-active", "-q", "convwatch-tunnel").returncode == 0:
-        found.append(f"https://{host}  (public, passkey only)")
+        found.append(f"https://{host}  (public, passkey or access code)")
     return found
 
 
@@ -72,9 +74,14 @@ def status():
     try:
         h = health()
         line(True, "Web server", "answering on port 8443")
-        state = {"running": "decoding", "setup": "waiting for a frequency"}.get(h["decoder"], h["decoder"])
-        line(h["decoder"] == "running", "Decoder", state + (f". {h['message']}" if h["message"] else ""),
-             "open Settings in the web page" if h["decoder"] == "setup" else "sudo convwatch logs")
+        if not h["channels"]:
+            line(False, "Channels", "none yet", "open Settings, Channels in the web page")
+        for c in h["channels"]:
+            line(c["decoder"] == "running", "Channel", c["name"] + ": " + ("decoding" if c["decoder"] == "running" else c["decoder"] or "starting")
+                 + (f". {c['message']}" if c["message"] else ""), "sudo convwatch logs")
+        for t in h["tuners"]:
+            if t["stops"] > 1 and not t["error"]:
+                print(f"      {'Scanning':<12} {t['stops']} groups" + (f", {t['lap_ms'] / 1000:.2f} s per round" if t["lap_ms"] else ""))
         if h["modem"]:
             print(f"      {'Modem':<12} {h['modem']}")
     except (OSError, ValueError) as e:
@@ -82,14 +89,19 @@ def status():
     sys.path.insert(0, SRC)
     import hardware
     s = data("settings.json", {})
-    if s.get("source", "rtl") == "rtl":
+    receivers = s.get("receivers") or [s]
+    rtl = sum(r.get("source", "rtl") == "rtl" for r in receivers)
+    if rtl:
         d = hardware.rtl_dongles()
-        line(bool(d) and not d[0]["problem"], "RTL-SDR", (d[0]["problem"] or d[0]["name"]) if d else "not found on USB",
-             "sudo convwatch driver" if d else "plug the dongle in, or check its cable")
-    else:
-        line(os.path.exists(s.get("modem_port", "")), "Modem port", s.get("modem_port", ""), "check the board's connection")
-    line(os.path.exists(DATA + "/password"), "Password", "set" if os.path.exists(DATA + "/password") else "not set",
-         "sudo convwatch password")
+        for x in d:
+            line(not x["problem"], "RTL-SDR", x["problem"] or x["name"], "sudo convwatch driver")
+        if len(d) < rtl:
+            line(False, "RTL-SDR", f"{len(d)} found, {rtl} expected", "plug the dongle in, or check its cable")
+    for r in receivers:
+        if r.get("source") == "mmdvm":
+            line(os.path.exists(r.get("modem_port", "")), "Modem port", r.get("modem_port", ""), "check the board's connection")
+    people = data("users.json", {}).get("users", [])
+    line(bool(people), "Users", f"{len(people)} can sign in" if people else "nobody can sign in yet", "sudo convwatch password")
     free = shutil.disk_usage(DATA).free / 1e9
     line(free > 1.5, "Disk", f"{free:.1f} GB free", "lower the storage limit in Settings")
     if run("systemctl", "is-enabled", "-q", "convwatch-tunnel", stderr=subprocess.DEVNULL).returncode == 0:
@@ -120,13 +132,14 @@ def fix():
     status()
 
 
-def password():
+def password(args):
     a = getpass.getpass("New password (8 or more characters): ")
     if a != getpass.getpass("Type it again: "):
         sys.exit("Those did not match. Nothing changed.")
-    if as_service("set-password", input=a + "\n").returncode:
+    r = as_service("set-password", *args[:1], input=a + "\n", stdout=subprocess.PIPE)
+    if r.returncode:
         sys.exit(1)
-    print("Password changed. Everyone signed in on the local network has been signed out.")
+    print(f"Password set for {r.stdout.strip()}. Their other sessions on the local network are signed out.")
 
 
 def tunnel(args):
@@ -154,6 +167,12 @@ def tunnel(args):
     print("\nAdd the route in Cloudflare, then run: sudo convwatch passkey")
 
 
+def rollback():
+    print("This returns to the version before the last update, with the settings from that moment.\nCalls, recordings, names and keys are kept.")
+    if input("Go back? [y/N] ").strip().lower() in ("y", "yes"):
+        task("rollback")
+
+
 def list_passkeys(args):
     ks = data("passkeys.json", [])
     if args[:1] == ["remove"]:
@@ -168,8 +187,8 @@ def list_passkeys(args):
         print("No passkeys yet. Add one with: sudo convwatch passkey")
 
 
-def passkey():
-    r = as_service("passkey-link", capture_output=True)
+def passkey(args):
+    r = as_service("passkey-link", *args[:1], capture_output=True)
     if r.returncode:
         sys.exit(r.stderr.strip())
     print("Open this on the device you want to sign in with. It works once, for 15 minutes:\n\n" + r.stdout.strip())
@@ -177,7 +196,8 @@ def passkey():
 
 def main():
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else "help"), sys.argv[2:]
-    commands = {"status": status, "fix": fix, "password": password, "passkey": passkey,
+    commands = {"status": status, "fix": fix, "password": lambda: password(args), "passkey": lambda: passkey(args),
+                "users": lambda: as_service("users"), "rollback": rollback,
                 "restart": lambda: sys.exit(run("systemctl", "restart", "convwatch").returncode),
                 "logs": lambda: run("journalctl", "-u", "convwatch", "-n", "50", "-f", "-o", "cat"),
                 "url": lambda: print("\n".join(urls())), "update": lambda: task("update"),
