@@ -84,6 +84,36 @@ def store_settings(new):
         settings.update(new)
 
 
+# The tones and codes the decoder knows. Motorola calls CTCSS "PL" and DCS "DPL".
+PL_TONES = """67.0 69.3 71.9 74.4 77.0 79.7 82.5 85.4 88.5 91.5 94.8 97.4 100.0 103.5 107.2 110.9 114.8 118.8
+123.0 127.3 131.8 136.5 141.3 146.2 150.0 151.4 156.7 159.8 162.2 165.5 167.9 171.3 173.8 177.3
+179.9 183.5 186.2 189.9 192.8 196.6 199.5 203.5 206.5 210.7 218.1 225.7 229.1 233.6 241.8 250.3
+254.1""".split()
+DPL_CODES = """023 025 026 031 032 036 043 047 051 053 054 065 071 072 073 074 114 115 116 122 125 131 132 134 143
+145 152 155 156 162 165 172 174 205 212 223 225 226 243 244 245 246 251 252 255 261 263 265 266 271
+274 306 311 315 325 331 332 343 346 351 356 364 365 371 411 412 413 423 431 432 445 446 452 454 455
+462 464 465 466 503 506 516 523 526 532 546 565 606 612 624 627 631 632 654 662 664 703 712 723 731
+732 734 743 754""".split()
+
+
+def clean_tone(text):
+    """'754', 'DPL 754', 'D754N', 'PL 100' or '100.0' to what the decoder expects: D754N or 100.0."""
+    t = re.sub(r"[\s-]|HZ", "", str(text).upper())
+    if not t:
+        return ""
+    word, t = re.match(r"(CTCSS|DCS|DPL|PL|D)?(.*)", t).groups()
+    m = re.fullmatch(r"([0-7]{3})([NI]?)", t)
+    if m and (word in ("DCS", "DPL", "D") or m[2] or not word and m[1] in DPL_CODES and float(t) > 260):
+        if m[1] not in DPL_CODES:
+            raise Bad(f"DPL {m[1]} is not a code radios use.")
+        return f"D{m[1]}{m[2] or 'N'}"
+    if word in (None, "PL", "CTCSS") and re.fullmatch(r"\d{2,3}(\.\d)?", t):
+        if f"{float(t):.1f}" in PL_TONES:
+            return f"{float(t):.1f}"
+        raise Bad(f"PL {t} is not a tone radios use. The closest is {min(PL_TONES, key=lambda x: abs(float(x) - float(t)))}.")
+    raise Bad("Enter a PL tone such as 100.0, or a DPL code such as DPL 754.")
+
+
 def clean_channel(c):
     s = {**CHANNEL, **{k: v for k, v in c.items() if k in CHANNEL}}
     s["name"] = str(s["name"]).strip()[:60]
@@ -108,11 +138,7 @@ def clean_channel(c):
     s["squelch_margin"] = number(s["squelch_margin"], 0, 30, "Squelch margin (dB)", int)
     if 0 < s["squelch_margin"] < 3:
         raise Bad("Squelch margin must be 3 to 30 dB, or 0 for the default.")
-    s["tone"] = str(s["tone"]).strip().upper()
-    if re.fullmatch(r"\d{2,3}(\.\d)?", s["tone"]) and 60 <= float(s["tone"]) <= 260:
-        s["tone"] = f"{float(s['tone']):.1f}"
-    elif s["tone"] and not re.fullmatch(r"D[0-7]{3}[NI]", s["tone"]):
-        raise Bad("Tone must be a CTCSS tone such as 100.0, or a DCS code such as D023N.")
+    s["tone"] = clean_tone(s["tone"])
     if s["modulation"] not in ("c4fm", "cqpsk", "auto"):
         raise Bad("Unknown modulation.")
     return s

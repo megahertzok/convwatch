@@ -58,5 +58,17 @@ class ImportKeys(unittest.TestCase):
             core.import_keys(f"A,1,,,{AES}\n", True)
 
 
+class Tones(unittest.TestCase):
+    def test_every_way_people_write_them(self):
+        for text, want in (("754", "D754N"), ("DPL 754", "D754N"), ("d754n", "D754N"), ("754I", "D754I"), ("DCS 131", "D131N"), ("100", "100.0"),
+                           ("PL 131.8", "131.8"), ("127.3 Hz", "127.3"), ("", "")):
+            self.assertEqual(core.clean_tone(text), want, text)
+
+    def test_ones_that_do_not_exist(self):
+        for text in ("999", "DPL 100", "131", "tone"):
+            with self.assertRaises(core.Bad):
+                core.clean_tone(text)
+
+
 if __name__ == "__main__":
     unittest.main()

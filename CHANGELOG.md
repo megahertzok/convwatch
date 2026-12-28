@@ -2,6 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.6 (2026-12-28)
+
+- Changed: tone squelch on analog channels is now a choice of PL (CTCSS) or DPL (DCS) with a list of tones and codes. No more typing D754N.
+- Changed: the call list shows tones as PL 100.0 or DPL 754.
+
 ## 1.5 (2026-12-28)
 
 - New: a guide that labels your dongles. Under Settings, Receivers, it walks you through plugging them in one at a time and gives each its own serial number.

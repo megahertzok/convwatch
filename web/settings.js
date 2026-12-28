@@ -70,9 +70,11 @@ function editChannel(c) {
   }, fresh ? null : async () => { if (!confirm(`Remove ${c.name}? Its recorded calls stay in the log.`)) return false; await api('channels/remove', {id: c.id}); });
   f.elements.receiver.replaceChildren(...S.receivers.map(r => el('option', {value: r.id, textContent: recvName(r)}))); f.elements.receiver.parentElement.hidden = S.receivers.length < 2;
   const v = c || {name: '', frequency_mhz: '', enabled: true, priority: false, mode: 'p25', nac: '', color_code: '', slot: 'both', bp_key: '', tone: '', squelch: 'auto', squelch_margin: 0, analog_width: 'wide', modulation: 'c4fm', receiver: S.receivers[0].id};
-  fill(f, {...v, nac_any: !v.nac});
-  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, receiver: +o.receiver, id: c?.id || 0}; };
-  const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; };
+  const dpl = v.tone.match(/^D(\d{3})([NI])$/), pick = (sel, list, text) => f.elements[sel].replaceChildren(...list.map(t => el('option', {value: t, textContent: text(t)})));
+  pick('tone_pl', last.tones.pl, t => t + ' Hz'); pick('tone_dpl', last.tones.dpl, t => t);
+  fill(f, {...v, nac_any: !v.nac, tone_kind: dpl ? 'dpl' : v.tone ? 'pl' : '', tone_pl: v.tone && !dpl ? v.tone : '100.0', tone_dpl: dpl ? dpl[1] : '023', tone_inv: dpl?.[2] === 'I'});
+  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, id: c?.id || 0}; };
+  const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; f.querySelectorAll('[data-tone]').forEach(e => e.hidden = !e.dataset.tone.split(' ').includes(f.elements.tone_kind.value)); };
   async function preview() {
     const box = f.querySelector('.planpreview'), kept = box.querySelector('[type=checkbox]')?.checked;
     if (!(parseFloat(f.elements.frequency_mhz.value) >= 24)) { plan = null; return box.replaceChildren(); }

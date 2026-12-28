@@ -22,6 +22,8 @@ const secs = ms => ms == null ? '' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' 
 const air = ms => { const m = Math.round(ms / 60000); return ms < 60000 ? Math.round(ms / 1000) + ' s' : m < 60 ? m + ' min' : (m / 60).toFixed(1) + ' h'; };
 const when = t => { const d = new Date(t * 1000), day = d.toDateString() === new Date().toDateString(); return (day ? '' : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ') + d.toLocaleTimeString([], {hour12: false}); };
 const showId = (type, id) => type === 'mdc' ? hex(id, 4) : type === 'tones' ? (id >= 1e5 ? (Math.floor(id / 1e5) / 10).toFixed(1) + ' then ' : '') + (id % 1e5 / 10).toFixed(1) + ' Hz' : String(id);
+// What the decoder calls CTCSS 100.0 and DCS D754N, in the words radio people use.
+const toneName = t => !t ? 'No tone' : t.replace(/^CTCSS (.*)$/, 'PL $1').replace(/^DCS D(\d{3})N$/, 'DPL $1').replace(/^DCS D(\d{3})I$/, 'DPL $1 inverted');
 const toneId = t => { const [a, b] = t.split('/').map(x => Math.round(x * 10)); return b ? a * 1e5 + b : a; };
 const label = (type, id) => id ? names[type][id] || showId(type, id) : 'Unknown';
 const srcType = c => c.proto === 'Analog' || c.kind === 'analog' ? 'mdc' : 'radio';
@@ -76,7 +78,7 @@ function describe(c) {
   if (c.hidden) return {main: 'In use', sub: 'Your role does not include this call, ' + secs(c.ms)};
   const a = c.kind === 'analog';
   return {main: a ? c.src ? [idButton('mdc', c.src)] : ['Analog call'] : [idButton('radio', c.src), ' to ', idButton(c.kind === 'private' ? 'radio' : 'tg', c.tgt)],
-    sub: [c.slot ? 'Slot ' + c.slot : '', c.emergency ? 'EMERGENCY' : '', a ? c.tone || 'No tone' : c.kind === 'private' ? 'Private call' : 'Group call',
+    sub: [c.slot ? 'Slot ' + c.slot : '', c.emergency ? 'EMERGENCY' : '', a ? toneName(c.tone) : c.kind === 'private' ? 'Private call' : 'Group call',
       a ? '' : c.enc ? alg(c.alg) + (c.alg ? ', ' + keyName(c.kid) : '') + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)].filter(Boolean).join(', ')};
 }
 // What one channel is doing, in words: {rows: [{main, sub}], look: css class}
@@ -152,7 +154,7 @@ function callRow(c) {
   if (c.sig === 'tones') type.append(idButton('tones', toneId(c.tone), names.tones[toneId(c.tone)] || c.detail));
   else if (note) type.append(sig && !c.emergency && c.status == null ? el('span', {textContent: note}) : el('small', {textContent: note}));
   const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), !c.src && srcType(c) === 'mdc' ? el('td', {textContent: 'No ID'}) : who(srcType(c), c.src, c.talker),
-    srcType(c) === 'mdc' ? el('td', {textContent: c.kind === 'analog' ? c.tone || 'No tone' : ''}) : who(c.to_radio ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : c.cc != null ? 'Color code ' + c.cc : ''), type,
+    srcType(c) === 'mdc' ? el('td', {textContent: c.kind === 'analog' ? toneName(c.tone) : ''}) : who(c.to_radio ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : c.cc != null ? 'Color code ' + c.cc : ''), type,
     el('td', {textContent: sig ? c.times > 1 ? 'Sent ' + c.times + ' times' : '' : secs(c.ms ?? (c.kind === 'data' || c.kind === 'control' ? null : (c.end - c.start) * 1000))}), act);
   tr.dataset.id = c.id; return tr;
 }

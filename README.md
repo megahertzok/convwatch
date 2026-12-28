@@ -144,7 +144,7 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   or slot if you need to. AES-256, DES and RC4 calls play when
   their key is loaded. Basic privacy plays when you set its key number (1 to 255) on the channel.
 - **P25 and DMR:** listens for both on the same frequency.
-- **Analog FM:** records each transmission with its CTCSS or DCS tone. If the radios send MDC-1200, calls show the unit ID,
+- **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
 
 The MDC-1200 decoder has only been checked against test signals I generated, not yet against real radios.

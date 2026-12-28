@@ -465,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
                     "limited": users.limited(self.role), "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
         if boss:
-            d.update(admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
+            d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      plan=radio.describe(settings["channels"], settings["receivers"]))

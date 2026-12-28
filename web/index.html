@@ -215,7 +215,11 @@
     <label>Timeslots <select name="slot"><option value="both">Both slots</option><option value="1">Slot 1 only</option><option value="2">Slot 2 only</option></select></label>
     <label>Basic privacy key, 1 to 255 (blank is none) <input name="bp_key" inputmode="numeric" maxlength="3" autocomplete="off"></label>
     <p class="hint">Basic privacy sends no key ID, so the wrong number plays as garble. Enhanced privacy (RC4), DES and AES-256 use the keys under Encryption keys.</p></div>
-    <div class="grid" data-mode="analog"><label>CTCSS or DCS (blank is any) <input name="tone" maxlength="6" placeholder="100.0 or D023N"></label>
+    <div class="grid" data-mode="analog"><label>Tone squelch <select name="tone_kind"><option value="">Any, hear everything</option><option value="pl">PL (CTCSS)</option><option value="dpl">DPL (DCS)</option></select></label>
+    <label data-tone="pl">PL tone <select name="tone_pl"></select></label>
+    <label data-tone="dpl">DPL code <select name="tone_dpl"></select></label>
+    <label class="check" data-tone="dpl"><input name="tone_inv" type="checkbox"> Inverted code</label>
+    <p class="hint" data-tone="pl dpl">Only traffic with this tone is heard and recorded. Not sure of it? Choose Any, let someone key up, and the call log shows the tone it heard.<span data-tone="dpl"> Leave Inverted off unless your radio is programmed that way.</span></p>
     <label>Channel width <select name="analog_width"><option value="wide">Wide, 25 kHz</option><option value="narrow">Narrow, 12.5 kHz</option></select></label>
     <label>Squelch <select name="squelch"><option value="auto">Signal level</option><option value="noise">Noise, like a radio</option></select></label>
     <label>Squelch margin, dB (0 is default) <input name="squelch_margin" type="number" min="0" max="30"></label>
