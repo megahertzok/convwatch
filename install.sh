@@ -37,6 +37,17 @@ PY
 
 packages() {
   say "Installing system packages"
+  if command -v dnf >/dev/null; then
+    # CentOS Stream, Rocky, Alma and RHEL keep the SDR libraries in EPEL and CRB.
+    if ! grep -qi fedora /etc/os-release || grep -q '^ID_LIKE' /etc/os-release; then
+      dnf install -y -q epel-release dnf-plugins-core || true
+      dnf config-manager --set-enabled crb || true
+    fi
+    dnf install -y -q git ca-certificates curl openssl python3 python3-cryptography gcc gcc-c++ make cmake \
+      pkgconf-pkg-config libusb1-devel usbutils util-linux hostname
+    return 0
+  fi
+  command -v apt-get >/dev/null || die "This installer supports Debian, Raspberry Pi OS, Ubuntu, Fedora and the CentOS family."
   apt-get update -q
   apt-get install -y -q git ca-certificates curl openssl python3 python3-cryptography build-essential cmake pkg-config \
     libusb-1.0-0-dev usbutils
@@ -93,23 +104,26 @@ release_dongle() { # Blocking the TV driver only helps at the next boot. This ta
     echo "The TV driver is still loaded: ${why:-no reason given}"
     touch /run/convwatch-reboot
   fi
-  if tv_holds; then echo "The TV driver still holds the dongle. Restart the Pi to finish."; touch /run/convwatch-reboot; fi
+  if tv_holds; then echo "The TV driver still holds the dongle. Restart this computer to finish."; touch /run/convwatch-reboot; fi
 }
 
 decoder() {
-  [ "$(cat $DSD/.ref 2>/dev/null)" = "$DSD_REF/$(cat $DSD/.rtl-ref)" ] && return 0
+  local want; want="$DSD_REF/$(cat $DSD/.rtl-ref)/$(sha256sum "$HERE/decoder/signaling.patch" | cut -c1-12)"
+  [ "$(cat $DSD/.ref 2>/dev/null)" = "$want" ] && return 0
   say "Building the DSD-neo decoder (this is the slow part)"
   rm -rf $BUILD/dsd-neo && fetch $DSD_URL $DSD_REF $BUILD/dsd-neo
+  git -C $BUILD/dsd-neo apply "$HERE/decoder/signaling.patch"
   (cd $BUILD/dsd-neo && DSD_NEO_BUILD_JOBS=$(jobs) PKG_CONFIG_PATH=$DSD/lib/pkgconfig \
     tools/install_linux.sh --yes --prefix $DSD --deps-prefix $DSD --codec2 off)
   $DSD/bin/dsd-neo -h >/dev/null || die "The decoder was built but does not run."
-  echo "$DSD_REF/$(cat $DSD/.rtl-ref)" > $DSD/.ref
+  echo "$want" > $DSD/.ref
   rm -rf $BUILD
 }
 
 service() {
   say "Setting up the service"
   getent group plugdev >/dev/null || groupadd -r plugdev
+  getent group dialout >/dev/null || groupadd -r dialout
   id convwatch >/dev/null 2>&1 || useradd -r -d $DATA -s /usr/sbin/nologin convwatch
   usermod -aG plugdev,dialout convwatch
   install -d -m 700 -o convwatch -g convwatch $DATA
@@ -180,7 +194,7 @@ WantedBy=timers.target
 U
   cat > /etc/systemd/system/convwatch-booted.service <<U
 [Unit]
-Description=ConvWatch note that the Pi restarted
+Description=ConvWatch note a restart
 [Service]
 Type=oneshot
 ExecStart=/bin/bash $SRC/install.sh booted
@@ -206,6 +220,9 @@ WantedBy=multi-user.target
 U
   printf '#!/bin/sh\nexec /usr/bin/python3 -B %s/cli.py "$@"\n' $SRC > /usr/local/bin/convwatch
   chmod 755 /usr/local/bin/convwatch
+  if command -v firewall-cmd >/dev/null && firewall-cmd -q --state 2>/dev/null; then
+    firewall-cmd -q --permanent --add-port=8443/tcp && firewall-cmd -q --add-port=8443/tcp || true
+  fi
   systemctl daemon-reload
   systemctl enable -q convwatch convwatch-admin.path convwatch-nightly.timer convwatch-booted
 }
@@ -249,14 +266,14 @@ update() {
 apply() { packages; rtl_driver; decoder; service; systemctl restart convwatch convwatch-admin.path; }
 
 serial_setup() {
-  command -v raspi-config >/dev/null || die "This needs Raspberry Pi OS."
+  command -v raspi-config >/dev/null || die "This step is only for a Raspberry Pi with an MMDVM hat."
   raspi-config nonint do_serial_cons 1
   raspi-config nonint do_serial_hw 0
   local cfg=/boot/firmware/config.txt; [ -f $cfg ] || cfg=/boot/config.txt
   grep -q '^dtoverlay=disable-bt' $cfg || printf '\n[all]\ndtoverlay=disable-bt\n' >> $cfg
   systemctl disable -q hciuart 2>/dev/null || true
   touch /run/convwatch-reboot
-  echo "Serial port set up. The Pi must restart to finish."
+  echo "Serial port set up. This computer must restart to finish."
 }
 
 tunnel_on() {
@@ -265,10 +282,14 @@ tunnel_on() {
   [[ $t =~ ^eyJ[A-Za-z0-9_=-]{40,}$ ]] || die "No valid tunnel token was given."
   if ! command -v cloudflared >/dev/null; then
     say "Installing cloudflared from Cloudflare"
+    if command -v dnf >/dev/null; then
+      curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o /etc/yum.repos.d/cloudflared.repo && dnf install -y -q cloudflared
+    else
     curl -fsSL https://pkg.cloudflare.com/cloudflare-public-v2.gpg -o /usr/share/keyrings/cloudflare-public-v2.gpg
     echo "deb [signed-by=/usr/share/keyrings/cloudflare-public-v2.gpg] https://pkg.cloudflare.com/cloudflared any main" \
       > /etc/apt/sources.list.d/cloudflared.list
     apt-get update -q && apt-get install -y -q cloudflared
+    fi
   fi
   (umask 077; printf '%s\n' "$t" > $CONF/tunnel.token)
   systemctl enable -q convwatch-tunnel
@@ -294,8 +315,9 @@ task() { # Runs one task with its output kept for the web page.
 
 case "${1:-install}" in
   install)
-    case "$(dpkg --print-architecture)" in arm64|amd64) ;; *) die "ConvWatch needs a 64-bit system. Reinstall Raspberry Pi OS (64-bit)." ;; esac
-    command -v git >/dev/null || { apt-get update -q; apt-get install -y -q git; }
+    case "$(uname -m)/$(getconf LONG_BIT)" in aarch64/64|x86_64/64) ;; *) die "ConvWatch needs a 64-bit system. On a Pi, use Raspberry Pi OS (64-bit)." ;; esac
+    command -v systemctl >/dev/null || die "ConvWatch needs a system that uses systemd."
+    command -v git >/dev/null || packages
     copy_source
     HERE=$SRC task install apply
     set_password

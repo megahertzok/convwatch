@@ -1,0 +1,36 @@
+diff --git a/src/protocol/p25/p25_lcw.c b/src/protocol/p25/p25_lcw.c
+index b338991..63b8a17 100644
+--- a/src/protocol/p25/p25_lcw.c
++++ b/src/protocol/p25/p25_lcw.c
+@@ -1897,6 +1897,13 @@ p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irr
+     /* Checked only from a hard RS decode that corrected every error: not a soft-erasure retry (spec 2.20), and not a
+        caller's uncorrectable verdict (the CRC/FEC publication rule). */
+     ctx.lc_hard = (uint8_t)(state->p25_p1_lcw_soft == 0U && irrecoverable_errors == 0U);
++    if (ctx.lc_hard && ctx.lc_format != 0x00 && ctx.lc_format != 0x03) { /* ConvWatch: signaling inside voice */
++        DSD_FPRINTF(stderr, "\nCW-LC ");
++        for (int i = 0; i < 9; i++) {
++            DSD_FPRINTF(stderr, "%02X", (unsigned)convert_bits_into_output(&lcw_bits[i * 8], 8));
++        }
++        DSD_FPRINTF(stderr, "\n");
++    }
+     ctx.closing = closing;
+     ctx.ended_epoch = ended_epoch;
+     /* The Source ID Extension is the next link control after its request: this one, whatever it is, takes the request
+diff --git a/src/protocol/p25/phase1/p25p1_tsbk.c b/src/protocol/p25/phase1/p25p1_tsbk.c
+index b457394..5a91fbd 100644
+--- a/src/protocol/p25/phase1/p25p1_tsbk.c
++++ b/src/protocol/p25/phase1/p25p1_tsbk.c
+@@ -1157,6 +1157,13 @@ processTSBK(dsd_opts* opts, dsd_state* state) {
+         const int outer_block_phase = err == 0 ? p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA) : p25_block_phase();
+         tsbk_update_fec_counters(opts, state, err);
+         crc_passed |= err == 0;
++        if (err == 0) { /* ConvWatch reads these itself: on a conventional channel they come from radios */
++            DSD_FPRINTF(stderr, "\nCW-TSBK ");
++            for (int i = 0; i < 12; i++) {
++                DSD_FPRINTF(stderr, "%02X", ctx.tsbk_byte[i]);
++            }
++            DSD_FPRINTF(stderr, "\n");
++        }
+ 
+         int MFID = ctx.tsbk_byte[1];
+         int protectbit = (ctx.tsbk_byte[0] >> 6) & 0x1;

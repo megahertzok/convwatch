@@ -6,32 +6,35 @@
 <meta name="color-scheme" content="dark light">
 <title>ConvWatch</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111a20'/%3E%3Cpath d='M3 11V8M6.3 11V5M9.7 11V3M13 11V7' stroke='%2342d392' stroke-width='1.8'/%3E%3C/svg%3E">
+<script src="look.js"></script>
+<link rel="stylesheet" href="leaflet.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M8 9h8v12H8zM10.5 9V3M11 13h2M11 17h2"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 15c2 .7 3.2 2.4 3.5 5"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></symbol><symbol id="i-ear" viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0 1 16 0v1M4 13h3v6H5.5A1.5 1.5 0 0 1 4 17.5zM20 13h-3v6h1.5a1.5 1.5 0 0 0 1.5-1.5z"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><path d="M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12l8-8M16 7l3 3"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 20h14"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 3h6v5H9zM7 8h10v7a5 5 0 0 1-10 0zM12 20v2"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol><symbol id="i-disk" viewBox="0 0 24 24"><path d="M4 6c0-3.3 16-3.3 16 0v12c0 3.3-16 3.3-16 0zM4 6c0 3.3 16 3.3 16 0M4 12c0 3.3 16 3.3 16 0"/></symbol></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M8 9h8v12H8zM10.5 9V3M11 13h2M11 17h2"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 15c2 .7 3.2 2.4 3.5 5"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></symbol><symbol id="i-ear" viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0 1 16 0v1M4 13h3v6H5.5A1.5 1.5 0 0 1 4 17.5zM20 13h-3v6h1.5a1.5 1.5 0 0 0 1.5-1.5z"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><path d="M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12l8-8M16 7l3 3"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 20h14"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 3h6v5H9zM7 8h10v7a5 5 0 0 1-10 0zM12 20v2"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol><symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21c4.5-5 6.5-8.2 6.5-11a6.5 6.5 0 0 0-13 0c0 2.8 2 6 6.5 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol><symbol id="i-paint" viewBox="0 0 24 24"><path d="M12 3.5c-4.9 0-8.5 3.6-8.5 8.3 0 5 3.7 8.7 8.2 8.7 1.5 0 2.1-1.1 1.5-2.3-.8-1.6.2-3 2-3h2.3c1.9 0 3-1.2 3-3.3 0-4.7-3.7-8.4-8.5-8.4zM8 11.5h.01M11 7.8h.01M15.5 8.8h.01"/></symbol><symbol id="i-disk" viewBox="0 0 24 24"><path d="M4 6c0-3.3 16-3.3 16 0v12c0 3.3-16 3.3-16 0zM4 6c0 3.3 16 3.3 16 0M4 12c0 3.3 16 3.3 16 0"/></symbol></svg>
 <form id="login" class="login" hidden>
-  <h1>ConvWatch</h1>
+  <img class="logo" alt="" hidden><h1 class="site">ConvWatch</h1>
   <input type="text" name="username" value="convwatch" autocomplete="username" hidden>
   <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
   <p class="err" role="alert"></p>
   <button class="primary">Sign in</button>
 </form>
 <div id="passkey" class="login" hidden>
-  <h1>ConvWatch</h1>
+  <img class="logo" alt="" hidden><h1 class="site">ConvWatch</h1>
   <label id="pk-label" hidden>Name for this passkey <input id="pk-name" maxlength="40" placeholder="My phone"></label>
   <p class="err" role="alert"></p>
   <button class="primary" id="pk-go"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg><span></span></button>
 </div>
 <div id="app" hidden>
   <header>
-    <strong class="brand">ConvWatch</strong>
+    <div class="brand"><img class="logo" alt="" hidden><strong class="site">ConvWatch</strong></div>
     <nav aria-label="Pages">
-      <a href="#calls"><svg class="i" aria-hidden="true"><use href="#i-activity"/></svg><span>Calls</span></a><a href="#radios"><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><span>Radios</span></a><a href="#talkgroups"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Talkgroups</span></a><a href="#settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span></a>
+      <a href="#calls"><svg class="i" aria-hidden="true"><use href="#i-activity"/></svg><span>Calls</span></a><a href="#radios"><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><span>Radios</span></a><a href="#talkgroups"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Talkgroups</span></a><a href="#map"><svg class="i" aria-hidden="true"><use href="#i-pin"/></svg><span>Map</span></a><a href="#settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span></a>
     </nav>
-    <button id="logout">Sign out</button><button id="listen" aria-pressed="false"><span class="swap"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></span><span class="txt">Listen live</span></button>
+    <button id="logout" class="signout">Sign out</button><button id="listen" aria-pressed="false"><span class="swap"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></span><span class="txt">Listen live</span></button>
   </header>
   <main>
+    <div id="alarm" class="alarm" role="alert" hidden><div><b id="alarm-who"></b><span id="alarm-text"></span></div><button id="alarm-clear">Clear</button></div>
     <section id="channel" class="channel" aria-live="polite">
       <div class="who"><span id="chan-name"></span><div id="chan-calls"></div></div>
       <dl class="meters">
@@ -48,7 +51,7 @@
         <label>Type <select name="type">
           <option value="">All calls</option><option value="audio">Has recording</option><option value="emergency">Emergency</option>
           <option value="encrypted">Encrypted</option><option value="clear">Clear</option><option value="nokey">Encrypted, not decoded</option>
-          <option value="group">Group</option><option value="private">Private</option><option value="data">Data and signaling</option><option value="analog">Analog</option>
+          <option value="group">Group</option><option value="private">Private</option><option value="signal">Signaling and alarms</option><option value="location">Has a location</option><option value="data">Data</option><option value="analog">Analog</option>
         </select></label>
         <label>Sort by <select name="sort"><option value="newest">Newest first</option><option value="talkgroup">Talkgroup</option><option value="radio">Radio</option><option value="longest">Longest first</option></select></label>
         <a id="export" class="btn" href="api/calls.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export CSV</a>
@@ -74,7 +77,17 @@
       <div class="scroll"><table><thead><tr><th>Talkgroup</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Radios</th><th>Encryption heard</th><th>Last heard</th><th></th></tr></thead><tbody id="talkgroups"></tbody></table></div>
       <p id="talkgroups-empty" class="empty" hidden>No talkgroups heard or named yet.</p>
     </section>
+    <section id="p-map" hidden>
+      <form class="filters" id="map-filters">
+        <label>Show <select name="hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select></label>
+        <label>Radio <input name="radio" placeholder="ID or name" autocomplete="off"></label>
+        <p class="hint" id="map-note"></p>
+      </form>
+      <div id="map" aria-label="Map of transmissions with a location"></div>
+      <p class="hint">Large dots are each radio's latest position. The map background comes from OpenStreetMap, which sees which area you view, not your radio data.</p>
+    </section>
     <section id="p-settings" class="settings" hidden>
+      <button type="button" class="signout phone wide">Sign out</button>
       <form id="f-radio" class="wide"><h2><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Receiver</h2>
         <div id="found" class="found" aria-live="polite"></div>
         <div class="row"><button type="button" id="scan">Scan for hardware</button><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
@@ -91,7 +104,7 @@
         <div class="grid" data-mode="dmr both" hidden>
         <label>Color code (blank is any) <input name="color_code" inputmode="numeric" maxlength="2" placeholder="Any"></label>
         <label>Timeslots <select name="slot"><option value="both">Both slots</option><option value="1">Slot 1 only</option><option value="2">Slot 2 only</option></select></label>
-        <p class="hint">Each slot is logged and recorded separately. Live listening mixes them when both are busy. AES-256 is the only DMR encryption ConvWatch can decode.</p>
+        <p class="hint">Each slot is logged and recorded separately. Live listening mixes them when both are busy. DMR calls using AES-256, DES or RC4 play when their key is loaded. Basic privacy does not.</p>
         </div>
         <div class="grid" data-mode="analog" hidden>
         <label>CTCSS or DCS (blank is any) <input name="tone" maxlength="6" placeholder="100.0 or D023N"></label>
@@ -121,16 +134,12 @@
         <div class="row"><button class="primary">Save and restart decoder</button></div>
       </form>
       <div class="card wide" id="task" hidden><h2 id="task-title"></h2><p id="task-text"></p><pre id="task-log" tabindex="0"></pre></div>
-      <form id="f-key" data-local autocomplete="off"><h2><svg class="i" aria-hidden="true"><use href="#i-key"/></svg>AES-256 keys</h2>
-        <ul id="keys" class="keys"></ul>
-        <div class="pair"><label>Key ID <input name="kid" required autocomplete="off"></label>
-        <label>Format <select name="base"><option value="hex">Hex</option><option value="dec">Decimal</option></select></label></div>
-        <label>Label <input name="label" maxlength="60" autocomplete="off" placeholder="Optional"></label>
-        <label>Key, 64 hex digits <input name="key" type="password" required autocomplete="new-password" spellcheck="false"></label>
-        <label class="check"><input type="checkbox" id="showkey"> Show while typing</label>
-        <p class="hint">Use the KID, not the CKR or slot number. A saved key is never shown again. It is stored unencrypted on the Pi's SD card.</p>
-        <p class="err" role="alert"></p><button class="primary">Add key</button>
-      </form>
+      <section class="card wide" id="keybox" data-local><div class="head"><h2><svg class="i" aria-hidden="true"><use href="#i-key"/></svg>Encryption keys</h2><button type="button" class="primary" id="addkey">Add key</button></div>
+        <div class="keytable" id="keywrap"><table><thead><tr><th>Name</th><th>Key ID (hex)</th><th>Decimal</th><th>Type</th><th>Calls</th><th>Last heard</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
+        <p class="hint" id="keys-empty">No keys loaded. Encrypted calls are logged but muted.</p>
+        <div id="missing"></div>
+        <p class="hint">A saved key is never shown again. Keys are stored unencrypted on the server.</p>
+      </section>
       <form id="f-store"><h2><svg class="i" aria-hidden="true"><use href="#i-disk"/></svg>Storage</h2>
         <div class="meter"><i id="used"></i></div>
         <label>Keep audio for (days, 0 is forever) <input name="audio_days" type="number" min="0" max="3650"></label>
@@ -139,9 +148,9 @@
         <p class="hint" id="usage"></p>
         <p class="err" role="alert"></p><button class="primary">Save storage limits</button>
       </form>
-      <form id="f-public" class="wide" data-local><h2><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Public access</h2>
+      <form id="f-public" class="wide" data-local><h2><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Remote access (optional)</h2>
         <p id="pub-state"></p>
-        <details><summary>Set up a Cloudflare tunnel</summary>
+        <details><summary>Want to reach ConvWatch away from home? Set up a Cloudflare tunnel</summary>
         <ol><li>You need a domain on Cloudflare. In its dashboard, open Networking, then Tunnels, and create a tunnel.</li>
         <li>Copy the install command it shows. Paste it below instead of running it.</li>
         <li>Turn the tunnel on here. In Cloudflare, open the tunnel's Routes tab and add a published application. Set the Service URL to <code>http://localhost:8090</code>.</li>
@@ -153,6 +162,14 @@
         <div class="row"><button class="primary">Turn on tunnel</button><button type="button" id="tunnel-off">Turn off</button><button type="button" id="addpass">Add a passkey</button></div>
         <div id="enroll" hidden><label>Open this link on that device within 15 minutes. It works once. <input id="enroll-link" readonly></label><button type="button" id="copylink">Copy link</button></div>
         <ul id="passkeys" class="keys"></ul>
+      </form>
+      <form id="f-look"><h2><svg class="i" aria-hidden="true"><use href="#i-paint"/></svg>Appearance</h2>
+        <label>Department or site name <input name="department" maxlength="60" placeholder="ConvWatch"></label>
+        <fieldset><legend>Color</legend><div class="swatches"><label title="Green"><input type="radio" name="accent" value="green"><i data-accent="green"></i><span>Green</span></label><label title="Teal"><input type="radio" name="accent" value="teal"><i data-accent="teal"></i><span>Teal</span></label><label title="Blue"><input type="radio" name="accent" value="blue"><i data-accent="blue"></i><span>Blue</span></label><label title="Indigo"><input type="radio" name="accent" value="indigo"><i data-accent="indigo"></i><span>Indigo</span></label><label title="Violet"><input type="radio" name="accent" value="violet"><i data-accent="violet"></i><span>Violet</span></label><label title="Pink"><input type="radio" name="accent" value="pink"><i data-accent="pink"></i><span>Pink</span></label></div></fieldset>
+        <label>Theme <select name="theme"><option value="system">Match the device</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+        <div class="row"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Upload logo<input type="file" id="logo-file" accept="image/png,image/jpeg,image/webp"></label><button type="button" id="logo-remove">Remove logo</button></div>
+        <p class="hint">Red and amber are left out because they mark emergencies and problems. The name and logo also show on the sign-in page.</p>
+        <p class="err" role="alert"></p><button class="primary">Save appearance</button>
       </form>
       <form id="f-update" data-local><h2>Updates</h2>
         <p id="ver"></p>
@@ -170,9 +187,24 @@
       </div>
     </section>
   </main>
+  <dialog id="key-dialog"><form autocomplete="off"><h2 id="key-title"></h2>
+    <label>Name <input name="label" maxlength="60" autocomplete="off" placeholder="e.g. Primary"></label>
+    <div class="pair"><label>Key ID in hex <input name="hex" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="001F"></label>
+    <label>Same ID in decimal <input name="dec" maxlength="5" inputmode="numeric" autocomplete="off" placeholder="31"></label></div>
+    <p class="hint" id="kid-help"></p>
+    <label>Type <select name="type"><option value="aes256">AES-256 (64 digits)</option><option value="des">DES-OFB or DES-XL (16 digits)</option><option value="adp">ADP / ARC4 (10 digits)</option></select></label>
+    <label><span id="key-label">Key</span> <input name="key" type="password" autocomplete="new-password" spellcheck="false"></label>
+    <p class="hint" id="key-help" aria-live="polite"></p>
+    <label class="check"><input type="checkbox" id="showkey"> Show key while typing</label>
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="primary" value="save">Save</button><button value="another" id="key-another">Save and add another</button><button type="button" id="key-cancel">Cancel</button></div></form></dialog>
+  <dialog id="name-dialog"><form method="dialog"><h2 id="name-title"></h2>
+    <label>Name <input name="name" maxlength="60" autocomplete="off"></label><p class="err" role="alert"></p>
+    <div class="row"><button class="primary" value="save">Save</button><button type="button" id="name-calls">Show calls</button><button type="button" id="name-cancel">Cancel</button></div></form></dialog>
   <div id="player" class="player" hidden><span id="playing"></span><audio id="audio" controls></audio><button id="closeplayer" aria-label="Close player"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="toast" role="status"></div>
 </div>
+<script src="leaflet.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

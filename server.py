@@ -11,7 +11,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-import hardware, mmdvm, passkeys
+import hardware, mmdvm, passkeys, signaling
 
 APP = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("CONVWATCH_DATA", "/var/lib/convwatch")
@@ -34,6 +34,7 @@ DEFAULTS = {
     "device": "0", "gain": 0, "ppm": 0, "auto_ppm": False, "modulation": "c4fm", "bias_tee": False,
     "modem_port": "", "modem_baud": 115200, "modem_offset": 0, "modem_level": 50, "modem_invert": False,
     "audio_days": 30, "max_gb": 8, "log_days": 365, "auto_update": False, "public_host": "",
+    "department": "", "accent": "green", "theme": "system",
 }
 
 
@@ -128,6 +129,10 @@ def clean_settings(new):
         raise Bad("Modem speed must be 115200, 230400 or 460800.")
     s["modem_offset"] = number(s["modem_offset"], -10000, 10000, "Receive offset (Hz)", int)
     s["modem_level"] = number(s["modem_level"], 1, 100, "Receive level (%)", int)
+    s["department"] = str(s["department"]).strip()[:60]
+    if s["accent"] not in ("green", "teal", "blue", "indigo", "violet", "pink") or \
+            s["theme"] not in ("system", "dark", "light"):
+        raise Bad("Unknown color choice.")
     s["public_host"] = re.sub(r"^https?://|/.*$", "", str(s["public_host"]).strip().lower())
     if s["public_host"] and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", s["public_host"]):
         raise Bad("Public address must be a full hostname, such as p25.example.com.")
@@ -139,37 +144,67 @@ def clean_settings(new):
     return s
 
 
-def key_cells(kid):
-    # DSD-neo spreads an AES key over four slots of one flat keyring.
-    return {kid, (kid + 0x101) & 0xFFFF, (kid + 0x201) & 0xFFFF, (kid + 0x301) & 0xFFFF}
+KEY_TYPES = {  # name: (title, hex digits, algorithm IDs in P25 and DMR)
+    "aes256": ("AES-256", 64, (0x84, 0x25)),
+    "des": ("DES", 16, (0x81, 0x9F, 0x22)),  # DES-OFB and DES-XL use the same 56-bit key
+    "adp": ("ADP / RC4", 10, (0xAA, 0x21)),
+}
+TYPE_OF = {alg: name for name, t in KEY_TYPES.items() for alg in t[2]}
 
 
-def add_key(kid_text, base, label, material):
-    try:
-        kid = int(str(kid_text).strip().lower().removeprefix("0x"), 16 if base != "dec" else 10)
-    except ValueError:
-        raise Bad("Key ID is not a valid number.")
-    if not 0 <= kid <= 0xFFFF:
-        raise Bad("Key ID must be 0000 to FFFF hex (0 to 65535).")
-    hexkey = re.sub(r"[\s:,-]", "", str(material)).lower().removeprefix("0x")
-    if not re.fullmatch(r"[0-9a-f]{64}", hexkey):
-        raise Bad(f"An AES-256 key is 64 hex digits. That was {len(hexkey)} characters"
-                  + ("." if re.fullmatch(r"[0-9a-f]*", hexkey) else ", and some are not hex."))
+def key_cells(kid, kind):
+    # DSD-neo keeps one flat keyring and spreads an AES key over four slots of it.
+    return {(kid + n) & 0xFFFF for n in ((0, 0x101, 0x201, 0x301) if kind == "aes256" else (0,))}
+
+
+def have_key(alg, kid):
+    k = keys.get(f"{kid or 0:04X}")
+    return bool(k) and k.get("type", "aes256") == TYPE_OF.get(alg)
+
+
+def add_key(kid_text, label, kind, material, replace):
+    kid_text = str(kid_text).strip().upper().removeprefix("0X")
+    if not re.fullmatch(r"[0-9A-F]{1,4}", kid_text):
+        raise Bad("Key ID must be 0000 to FFFF hex (0 to 65535 decimal).")
+    kid, label = int(kid_text, 16), str(label).strip()[:60]
     name = f"{kid:04X}"
     with lock:
-        for other in keys:
-            if other != name and key_cells(int(other, 16)) & key_cells(kid):
+        if replace is not None and replace not in keys:
+            raise Bad("That key was removed. Add it again.")
+        if name in keys and name != replace:
+            raise Bad(f"Key ID {name} is already in the list. Edit that one instead.")
+        hexkey = re.sub(r"[\s:,-]", "", str(material)).lower().removeprefix("0x")
+        if replace is not None and not hexkey:  # editing the name or ID only
+            hexkey, kind = keys[replace]["key"], keys[replace].get("type", "aes256")
+        if kind not in KEY_TYPES:
+            raise Bad("Choose a key type.")
+        title, digits, _ = KEY_TYPES[kind]
+        if not re.fullmatch(r"[0-9a-f]*", hexkey):
+            raise Bad("Keys use only the digits 0 to 9 and the letters A to F.")
+        if len(hexkey) != digits:
+            raise Bad(f"{'An' if title[0] == 'A' else 'A'} {title} key is {digits} hex digits. That was {len(hexkey)}.")
+        for other, v in keys.items():
+            if other != replace and key_cells(int(other, 16), v.get("type", "aes256")) & key_cells(kid, kind):
                 raise Bad(f"Key ID {name} clashes with {other} inside the decoder, which cannot hold both. "
                           "Remove one of them.")
-        keys[name] = {"label": str(label).strip()[:60], "key": hexkey}
+        old = keys.pop(replace, None) if replace is not None else None
+        keys[name] = {"label": label, "type": kind, "key": hexkey}
         save_keys()
-    return name
+    return name, not old or old["key"] != hexkey or replace != name
+
+
+def key_list():
+    heard = {x["kid"]: x for x in q("SELECT kid, COUNT(*) AS calls, MAX(start) AS last FROM calls WHERE enc GROUP BY kid")}
+    with lock:
+        return [{"kid": k, "label": v["label"], "type": v.get("type", "aes256"),
+                 "calls": heard.get(int(k, 16), {}).get("calls", 0), "last": heard.get(int(k, 16), {}).get("last")}
+                for k, v in sorted(keys.items())]
 
 
 def save_keys():
     write_private(P("keys.json"), json.dumps(keys))
     rows = ["keyid(hex),value0,value1,value2,value3"]
-    rows += [",".join([k] + [v["key"][i:i + 16] for i in range(0, 64, 16)]) for k, v in sorted(keys.items())]
+    rows += [",".join([k] + [v["key"][i:i + 16] for i in range(0, len(v["key"]), 16)]) for k, v in sorted(keys.items())]
     write_private(P("keys.csv"), "\n".join(rows) + "\n")
 
 
@@ -187,9 +222,20 @@ CREATE INDEX IF NOT EXISTS calls_src ON calls(src);
 CREATE TABLE IF NOT EXISTS names(type TEXT, id INTEGER, name TEXT, PRIMARY KEY(type, id));
 CREATE INDEX IF NOT EXISTS calls_tgt ON calls(tgt);
 """)
-for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT"):  # added after the first release
-    if column.split()[0] not in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
-        db.execute("ALTER TABLE calls ADD COLUMN " + column)
+for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT",  # added after the first release
+               "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL"):
+    if column.split()[0] in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
+        continue
+    db.execute("ALTER TABLE calls ADD COLUMN " + column)
+    if column.startswith("to_radio"):
+        db.execute("UPDATE calls SET to_radio=1 WHERE kind='private'")
+    if column.startswith("lon"):  # older rows kept the position only as text
+        for r in db.execute("SELECT id,detail FROM calls WHERE detail LIKE '%GPS:%'").fetchall():
+            m = re.search(r"\s*GPS:.*?\((-?\d+\.\d+)[^,]*, (-?\d+\.\d+)[^)]*\)", r["detail"])
+            if m:
+                db.execute("UPDATE calls SET lat=?,lon=?,detail=? WHERE id=?",
+                           (float(m[1]), float(m[2]), r["detail"].replace(m[0], "").strip(), r["id"]))
+db.execute("CREATE INDEX IF NOT EXISTS calls_place ON calls(start) WHERE lat IS NOT NULL")
 
 
 def q(sql, *args):
@@ -198,7 +244,7 @@ def q(sql, *args):
 
 
 def names():
-    out = {"radio": {}, "tg": {}}
+    out = {"radio": {}, "tg": {}, "status": {}}
     for r in q("SELECT * FROM names"):
         out[r["type"]][r["id"]] = r["name"]
     return out
@@ -237,7 +283,7 @@ class Hub:
 
 live, audio = Hub(100), Hub(25)
 state = {"decoder": "starting", "message": "", "calls": [], "snr": None, "cfo": None, "voice_errs": None,
-         "gain": None, "modem": None, "modem_text": ""}
+         "gain": None, "modem": None, "modem_text": "", "alarm": None}
 
 
 def set_state(**kw):
@@ -252,7 +298,7 @@ class Decoder:
 
     def __init__(self):
         self.proc, self.wake, self.log = None, threading.Event(), collections.deque(maxlen=400)
-        self.stopping, self.changed = False, False
+        self.stopping, self.changed, self.nac = False, False, None
 
     def note(self, line):
         if line:
@@ -308,7 +354,7 @@ class Decoder:
         if "no supported devices" in text or "no matching" in text or "no rtl" in text or "no device" in text:
             return "No RTL-SDR found. Check that the dongle is plugged in."
         if "permission" in text or "access denied" in text:
-            return "No permission to open the RTL-SDR. Unplug and replug it, or reboot the Pi."
+            return "No permission to open the RTL-SDR. Unplug and replug it, or restart the server."
         return f"The decoder stopped (exit code {code}). See the decoder log under Settings."
 
     def run(self):
@@ -338,7 +384,13 @@ class Decoder:
                 self.wake.wait(30)
                 continue
             for raw in self.proc.stdout:
-                self.note(self.ANSI.sub("", raw.decode("utf-8", "replace")).strip())
+                line = self.ANSI.sub("", raw.decode("utf-8", "replace")).strip()
+                if line.startswith("CW-"):
+                    on_signal(line, self.nac)
+                    continue
+                if m := re.search(r"NAC/CC: ([0-9A-F]{3});", line):
+                    self.nac = int(m[1], 16)
+                self.note(line)
             code = self.proc.wait()
             if self.stopping:
                 return
@@ -389,6 +441,33 @@ def call_kind(row):
     return {2: "voice", 3: "data", 4: "control"}.get(row.get("category"), "other")
 
 
+recent = {}  # signaling block -> [row id, when last heard]: radios send each one several times
+
+
+def on_signal(line, nac):
+    m, now = signaling.decode(line), time.time()
+    if not m or (settings["nac"] and nac != int(settings["nac"], 16)):
+        return
+    with lock:
+        for k in [k for k, v in recent.items() if now - v[1] > 30]:
+            del recent[k]
+        if line in recent:
+            recent[line][1] = now
+            db.execute("UPDATE calls SET times=times+1,end=? WHERE id=?", (int(now), recent[line][0]))
+        elif m["sig"] == "other" and len(recent) > 20:
+            return  # a trunked control channel would fill the log
+        else:
+            alarm = m["sig"] == "emergency"
+            row = db.execute("""INSERT INTO calls(uid,start,end,src,tgt,kind,to_radio,sig,status,emergency,nac,freq,detail,proto)
+                VALUES(?,?,?,?,?,'signal',?,?,?,?,?,?,?,'P25')""",
+                             (f"sig-{secrets.token_hex(8)}", int(now), int(now), m["src"], m["tgt"], int(m["to_radio"]),
+                              m["sig"], m["status"], int(alarm), nac, round(settings["frequency_mhz"] * 1e6), m["title"]))
+            recent[line] = [row.lastrowid, now]
+            if alarm:
+                set_state(alarm={"src": m["src"], "tgt": m["tgt"], "at": int(now), "voice": False})
+    live.send({"t": "calls"})
+
+
 def on_event(row):
     analog = bool(row.get("analog_mode"))
     if row.get("category") not in (2, 3, 4) or \
@@ -398,29 +477,31 @@ def on_event(row):
     uid = f"{int(row['ring']):016X}-{row['slot']}-{row['push']}"
     enc = 1 if row.get("enc") else 0
     end = row.get("event_time") or int(time.time())
-    detail = " ".join(x for x in (row.get("text"), row.get("gps")) if x)
+    pos = row.get("pos") or {}
+    detail = " ".join(x for x in (row.get("text"), None if pos else row.get("gps")) if x)
     if row["category"] != 2 and not detail:
         detail = re.sub(r"^\S+ \S+ ", "", row.get("event", "")).strip()
     code = {row.get("access_code_kind"): row.get("access_code")}  # 1 is a DMR color code, 2 a P25 NAC
     dmr = row.get("access_code_kind") == 1 or " DMR " in row.get("event", "")
     with lock:
         db.execute(
-            """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,proto,slot,cc,tone)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
+            """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,proto,slot,cc,tone,to_radio,lat,lon)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
             src=excluded.src,tgt=excluded.tgt,kind=excluded.kind,emergency=excluded.emergency,enc=excluded.enc,
             alg=excluded.alg,kid=excluded.kid,nac=excluded.nac,freq=excluded.freq,talker=excluded.talker,
-            detail=excluded.detail,proto=excluded.proto,slot=excluded.slot,cc=excluded.cc,tone=excluded.tone""",
+            detail=excluded.detail,proto=excluded.proto,slot=excluded.slot,cc=excluded.cc,tone=excluded.tone,
+            to_radio=excluded.to_radio,lat=excluded.lat,lon=excluded.lon""",
             (uid, row.get("event_start_time") or end, end, row.get("source_id") or 0, row.get("target_id") or 0,
              call_kind(row), 1 if row.get("emergency") else 0, enc, row.get("enc_alg") if enc else None,
              row.get("enc_key") if enc else None,
              code.get(2),
              row.get("freq_hz") or round(settings["frequency_mhz"] * 1e6), row.get("alias") or "", detail[:500],
              "Analog" if analog else "DMR" if dmr else "P25",
-             (row.get("receive_slot") or row["slot"] + 1) if dmr else None, code.get(1), tone_text(row) if analog else None))
+             (row.get("receive_slot") or row["slot"] + 1) if dmr else None, code.get(1), tone_text(row) if analog else None,
+             int(call_kind(row) == "private"), pos.get("lat"), pos.get("lon")))
+    if row.get("emergency"):
+        set_state(alarm={"src": row.get("source_id") or 0, "tgt": row.get("target_id") or 0, "at": end, "voice": True})
     live.send({"t": "calls"})
-
-
-AES256 = (0x84, 0x25)  # P25 and DMR algorithm numbers
 
 
 def on_message(m):
@@ -433,7 +514,7 @@ def on_message(m):
             "emergency": a["emergency"], "ms": a["elapsed_ms"], "slot": a["slot"] + 1 if a["protocol_label"] == "DMR" else None,
             "kind": "analog" if a["analog_mode"] else "private" if a["kind"] == 3 else "group",
             "tone": tone_text(a) if a["analog_mode"] else "",
-            "have_key": not a["enc"] or (a["algid"] in AES256 and f"{a['kid']:04X}" in keys)}
+            "have_key": not a["enc"] or have_key(a["algid"], a["kid"])}
             for a in m["slots"] if a["state"] == 2])
     elif t == "metrics":
         r = lambda v, n=1: None if v is None else round(v, n)
@@ -647,14 +728,15 @@ def ask_admin(action):
         raise Bad("Unknown action.")
     i = admin_info()
     if not i["helper"]:
-        raise Bad("The system helper is not installed. Run install.sh on the Pi.")
+        raise Bad("The system helper is not installed. Run install.sh on the server.")
     if i["requested"] or i.get("state") == "running":
         raise Bad("Another system task is still running. Wait for it to finish.")
     write_private(P("admin.request"), action + "\n")
 
 
 # ---------------------------------------------------------------- web
-CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms"
+CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms," \
+            "to_radio,sig,status,times,lat,lon"
 
 
 def call_filter(a):
@@ -663,13 +745,13 @@ def call_filter(a):
     if g("radio"):
         t = g("radio")
         if t.isdigit():
-            where.append("(src=? OR (kind='private' AND tgt=?))")
+            where.append("(src=? OR (to_radio AND tgt=?))")
             args += [int(t), int(t)]
         else:
             where.append("src IN (SELECT id FROM names WHERE type='radio' AND name LIKE ?)")
             args.append(f"%{t}%")
     if g("tg").isdigit():
-        where.append("tgt=? AND kind!='private'")
+        where.append("tgt=? AND NOT to_radio")
         args.append(int(g("tg")))
     if g("slot") in ("1", "2"):
         where.append("slot=?")
@@ -677,7 +759,7 @@ def call_filter(a):
     if g("tone"):
         where.append("tone=?")
         args.append(g("tone"))
-    extra = {"analog": "kind='analog'", "emergency": "emergency=1", "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL",
+    extra = {"signal": "kind='signal'", "location": "lat IS NOT NULL", "analog": "kind='analog'", "emergency": "emergency=1", "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL",
              "nokey": "enc=1 AND wav IS NULL", "private": "kind='private'", "group": "kind='group'",
              "data": "kind IN ('data','control')"}.get(g("type"))
     if extra:
@@ -688,7 +770,29 @@ def call_filter(a):
     return " AND ".join(where), args
 
 
-SORTS = {"newest": "id DESC", "talkgroup": "kind='private', tgt, id DESC", "radio": "src, id DESC", "longest": "ms DESC, id DESC"}
+SORTS = {"newest": "id DESC", "talkgroup": "to_radio, tgt, id DESC", "radio": "src, id DESC", "longest": "ms DESC, id DESC"}
+
+
+def image_type(data):
+    return "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg" if data[:3] == b"\xff\xd8\xff" else \
+        "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+def logo():
+    try:
+        with open(P("logo"), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return b""
+
+
+def look():
+    """Appearance only: this is shown before sign-in."""
+    try:
+        stamp = int(os.stat(P("logo")).st_mtime)
+    except FileNotFoundError:
+        stamp = 0
+    return {k: settings[k] for k in ("department", "accent", "theme")} | {"logo": stamp}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -716,9 +820,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")  # map tiles need an origin
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "script-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'")
+                         "script-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; frame-ancestors 'none'")
 
     def token(self):
         c = SimpleCookie(self.headers.get("Cookie", "")).get("convwatch")
@@ -739,7 +843,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         a = parse_qs(u.query)
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
-                  "/app.css": ("app.css", "text/css")}
+                  "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+                  "/leaflet.css": ("leaflet/leaflet.css", "text/css")}
         try:
             if u.path in static:
                 name, ctype = static[u.path]
@@ -748,13 +853,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"decoder": state["decoder"], "message": state["message"], "snr": state["snr"],
                                    "modem": state["modem_text"]})
             if u.path == "/api/signin":
-                return self.reply({"public": self.server.public})
+                return self.reply({"public": self.server.public, "look": look()})
+            if u.path == "/logo":
+                data = logo()
+                return self.reply(data or b"", image_type(data) or "text/plain", 200 if data else 404)
             if not self.authed():
                 return self.reply({"error": "Sign in first."}, code=401)
             if u.path == "/api/init":
-                with lock:
-                    ks = [{"kid": k, "label": v["label"]} for k, v in sorted(keys.items())]
-                return self.reply({"settings": settings, "keys": ks, "names": names(), "state": state,
+                return self.reply({"settings": settings, "keys": key_list(), "look": look(), "names": names(), "state": state,
                                    "admin": admin_info(), "public": self.server.public,
                                    "passkeys": [{k: p.get(k) for k in ("id", "name", "added", "used")} for p in pk.all()]})
             if u.path == "/api/calls":
@@ -769,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.stats()
             if u.path in ("/api/radios", "/api/talkgroups"):
                 # Named IDs are listed even before they are heard.
-                kind, col, more = (("radio", "src", "") if u.path == "/api/radios" else ("tg", "tgt", "AND kind!='private'"))
+                kind, col, more = (("radio", "src", "") if u.path == "/api/radios" else ("tg", "tgt", "AND NOT to_radio"))
                 return self.reply(q(f"""SELECT i.id, COALESCE(c.calls,0) AS calls, COALESCE(c.ms,0) AS ms, c.first, c.last,
                     COALESCE(c.emergencies,0) AS emergencies, COALESCE(c.talker,'') AS talker, c.keys, c.radios
                     FROM (SELECT {col} AS id FROM calls WHERE {col}>0 {more} UNION SELECT id FROM names WHERE type='{kind}') i
@@ -777,6 +883,12 @@ class Handler(BaseHTTPRequestHandler):
                     SUM(emergency) AS emergencies, MAX(talker) AS talker, COUNT(DISTINCT src) AS radios,
                     GROUP_CONCAT(DISTINCT CASE WHEN enc THEN COALESCE(kid,0) ELSE -1 END) AS keys FROM calls WHERE {col}>0 {more} GROUP BY {col}) c
                     ON c.id=i.id ORDER BY c.last IS NULL, c.last DESC, i.id"""))
+            if u.path == "/api/locations":
+                hours = a.get("hours", ["24"])[0]
+                since = time.time() - (int(hours) if hours.isdigit() and len(hours) < 6 else 24) * 3600
+                w, args = call_filter({"radio": a.get("radio", [""])})
+                return self.reply(q(f"SELECT {CALL_COLS} FROM calls WHERE lat IS NOT NULL AND start>=? AND {w} "
+                                    "ORDER BY id DESC LIMIT 2000", int(since), *args))
             if u.path == "/api/log":
                 return self.reply({"lines": list(decoder.log)[-200:]})
             if u.path == "/api/admin":
@@ -808,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
     def stats(self):
         day = time.localtime()
         midnight = int(time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1)))
-        r = q("""SELECT COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, COUNT(DISTINCT NULLIF(src,0)) AS radios,
+        r = q("""SELECT COALESCE(SUM(kind!='signal'),0) AS calls, COALESCE(SUM(ms),0) AS ms, COUNT(DISTINCT NULLIF(src,0)) AS radios,
               COALESCE(SUM(emergency),0) AS emergencies FROM calls WHERE start>=?""", midnight)[0]
         now = int(time.time()) // 3600 * 3600
         hours = {x["h"]: x["n"] for x in q("SELECT start/3600*3600 AS h, COUNT(*) AS n FROM calls WHERE start>=? GROUP BY h",
@@ -823,18 +935,19 @@ class Handler(BaseHTTPRequestHandler):
         n, out = names(), io.StringIO()
         c = csv.writer(out)
         c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
-                    "encrypted", "algorithm", "key_id", "nac", "color_code", "slot", "tone", "protocol",
-                    "frequency_mhz", "recording", "detail"])
+                    "encrypted", "algorithm", "key_id", "key_name", "nac", "color_code", "slot", "tone", "protocol",
+                    "frequency_mhz", "recording", "detail", "status", "latitude", "longitude"])
         safe = lambda s: "'" + s if s and s[0] in "=+-@\t\r" else s  # spreadsheets run these as formulas
         for r in q(f"SELECT * FROM calls WHERE {w} ORDER BY id DESC", *args):
-            who = n["radio"] if r["kind"] == "private" else n["tg"]
+            who = n["radio"] if r["to_radio"] else n["tg"]
             c.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["start"])),
                         "" if r["ms"] is None else r["ms"] / 1000, r["src"], safe(n["radio"].get(r["src"], "")), r["tgt"],
                         safe(who.get(r["tgt"], "")), r["kind"], r["emergency"], r["enc"],
                         "" if r["alg"] is None else f"{r['alg']:02X}", "" if r["kid"] is None else f"{r['kid']:04X}",
+                        safe(keys.get(f"{r['kid'] or 0:04X}", {}).get("label", "") if r["enc"] else ""),
                         "" if r["nac"] is None else f"{r['nac']:03X}", r["cc"], r["slot"], r["tone"], r["proto"],
                         "" if not r["freq"] else r["freq"] / 1e6,
-                        r["wav"] or "", safe(r["detail"] or "")])
+                        r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"]])
         self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
 
     def wav(self, cid, download):
@@ -908,13 +1021,13 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authed():
                 return self.reply({"error": "Sign in first."}, code=401)
             if self.server.public and self.path in self.LOCAL_ONLY:
-                raise Bad("For safety, this only works on the Pi's own network.")
+                raise Bad("For safety, this only works on the server's own network.")
             fn = {"/api/logout": self.logout, "/api/settings": self.save_settings, "/api/keys/add": self.key_add,
                   "/api/keys/remove": self.key_remove, "/api/name": self.save_name, "/api/calls/delete": self.delete_call,
                   "/api/admin": self.admin, "/api/probe": self.probe,
                   "/api/names/import": self.import_names,
                   "/api/passkeys/link": self.passkey_link, "/api/passkeys/remove": self.passkey_remove,
-                  "/api/tunnel": self.tunnel, "/api/restart": self.restart,
+                  "/api/tunnel": self.tunnel, "/api/restart": self.restart, "/api/alarm/clear": self.clear_alarm, "/api/logo": self.save_logo,
                   "/api/password": self.password}.get(self.path)
             if not fn:
                 return self.reply({"error": "Not found."}, code=404)
@@ -1007,8 +1120,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(settings)
 
     def key_add(self, b):
-        kid = add_key(b.get("kid", ""), b.get("base"), b.get("label", ""), b.get("key", ""))
-        decoder.restart()
+        kid, changed = add_key(b.get("kid", ""), b.get("label", ""), b.get("type"), b.get("key", ""), b.get("replace"))
+        if changed:
+            decoder.restart()
         self.reply({"kid": kid})
 
     def key_remove(self, b):
@@ -1020,9 +1134,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"ok": True})
 
     def save_name(self, b):
-        if b.get("type") not in ("radio", "tg"):
+        if b.get("type") not in ("radio", "tg", "status"):
             raise Bad("Unknown name type.")
-        i, name = number(b.get("id"), 1, 0xFFFFFF, "ID", int), str(b.get("name", "")).strip()[:60]
+        i, name = number(b.get("id"), 0 if b["type"] == "status" else 1, 0xFFFFFF, "ID", int), str(b.get("name", "")).strip()[:60]
         if name:
             q("INSERT OR REPLACE INTO names VALUES(?,?,?)", b["type"], i, name)
         else:
@@ -1058,9 +1172,9 @@ class Handler(BaseHTTPRequestHandler):
         for row in csv.reader(io.StringIO(str(b.get("csv", "")).lstrip("\ufeff"))):
             row = [c.strip() for c in row]
             kind = default
-            if row and row[0].lower() in ("radio", "tg"):
+            if row and row[0].lower() in ("radio", "tg", "status"):
                 kind, row = row[0].lower(), row[1:]
-            if len(row) >= 2 and row[0].isdigit() and 0 < int(row[0]) <= 0xFFFFFF and row[1]:
+            if len(row) >= 2 and row[0].isdigit() and int(row[0]) <= 0xFFFFFF and (int(row[0]) or kind == "status") and row[1]:
                 good.append((kind, int(row[0]), row[1][:60]))
             elif any(row):
                 skipped += 1
@@ -1071,6 +1185,26 @@ class Handler(BaseHTTPRequestHandler):
             db.executemany("INSERT OR REPLACE INTO names VALUES(?,?,?)", good)
             db.execute("COMMIT")
         self.reply({"added": len(good), "skipped": skipped})
+
+    def save_logo(self, b):
+        if not b.get("image"):
+            if os.path.exists(P("logo")):
+                os.remove(P("logo"))
+            return self.reply({"look": look()})
+        try:
+            data = base64.b64decode(str(b["image"]).partition(",")[2], validate=True)
+        except ValueError:
+            data = b""
+        if not image_type(data) or len(data) > 500_000:
+            raise Bad("Use a PNG, JPEG or WebP image under 500 KB.")
+        with open(P("logo.tmp"), "wb") as f:
+            f.write(data)
+        os.replace(P("logo.tmp"), P("logo"))
+        self.reply({"look": look()})
+
+    def clear_alarm(self, _):
+        set_state(alarm=None)
+        self.reply({"ok": True})
 
     def restart(self, _):
         decoder.restart()

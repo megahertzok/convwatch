@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""convwatch: check, fix and administer ConvWatch from the Pi's command line."""
+"""convwatch: check, fix and administer ConvWatch from the command line."""
 import getpass, json, os, shutil, ssl, subprocess, sys, time, urllib.request
 
 SRC = os.path.dirname(os.path.abspath(__file__))
@@ -14,8 +14,8 @@ HELP = """Usage: sudo convwatch <command>
   password          Set a new web password and sign everyone out
   update            Update from GitHub now
   driver            Reinstall the RTL-SDR driver
-  tunnel            Set up public access through Cloudflare
-  tunnel off        Turn public access off
+  tunnel            Optional: set up remote access through Cloudflare
+  tunnel off        Turn remote access off
   passkey           Make a one-time link that adds a passkey
   passkeys          List passkeys
   passkeys remove N Remove passkey number N"""
