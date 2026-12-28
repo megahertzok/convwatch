@@ -389,7 +389,7 @@ $('#pk-go').onclick = async () => {
   } catch (e) { err.textContent = pkError(e); }
 };
 $('#code-form').onsubmit = async e => { e.preventDefault(); const f = e.target, err = $('#passkey .err'); err.textContent = ''; try { await api('code', {code: f.code.value}); f.reset(); await enter(); } catch (x) { err.textContent = x.message; } };
-$('#offer-yes').onclick = async () => { try { await createPasskey((await api('passkeys/self', {})).token, ''); $('#offer').hidden = true; toast('Passkey saved. Use it next time you sign in here.'); } catch (e) { toast(pkError(e)); } };
+$('#offer-yes').onclick = async () => { try { await createPasskey((await api('passkeys/self', {})).token, ''); $('#offer').hidden = true; await init(); toast('Passkey saved. Use it next time you sign in here.'); } catch (e) { toast(pkError(e)); } };
 $('#offer-no').onclick = () => $('#offer').hidden = true;
 async function init() {
   const d = await api('init');
