@@ -21,7 +21,7 @@ old.close()
 
 import core, radio, signaling
 
-SAMPLE = "440004000200BC4F"  # heard from the operator's APX 8000, radio ID 48207
+SAMPLE = "440004000200BC4F"  # from real radio traffic
 GOOD, BAD = f"CW-TSBK 8090{SAMPLE}1234", f"CW-BADTSBK 8090{SAMPLE}1234"
 FRAME = {"ring": 1, "slot": 0, "category": 2, "source_id": 48207, "target_id": 100, "event": "P25p1 Group", "access_code_kind": 2,
          "access_code": 0x293}

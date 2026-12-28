@@ -181,8 +181,8 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   their key is loaded. Basic privacy plays when you set its key number (1 to 255) on the channel.
   Private alerts (Motorola calls them Call Alerts), radio checks and emergency alarms show in the call list. Text messages
   and locations show when the radios send them in a form the decoder reads. Motorola does not publish its alert format, so
-  this follows what other open source DMR projects agree on. Remote monitor, radio disable and radio enable were confirmed
-  with captures from my own radios.
+  this follows what other open source DMR projects agree on. Remote monitor, radio disable and radio enable were matched
+  to real radio traffic.
 - **P25 and DMR:** listens for both on the same frequency.
 - **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.

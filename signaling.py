@@ -12,11 +12,9 @@ OBSERVED = {
     "talk_permit": {
         "label": "Talk Permit Request (Motorola)",
         "confidence": "high",
-        "basis": "Identified by the operator: sent by his own APX 8000 (ID 48207) with its talk permit tone enabled. "
-                 "Not from published documentation.",
+        "basis": "Matched to real radio traffic, not published documentation.",
     },
-    **{sig: {"label": label, "confidence": "high", "basis": "Identified by the operator: captured from his own radios, 113 commanding 197, on Dec 28, 2026. "
-             "Not from published documentation."}
+    **{sig: {"label": label, "confidence": "high", "basis": "Matched to real radio traffic, not published documentation."}
        for sig, label in (("monitor", "Remote monitor"), ("disable", "Radio disable"), ("enable", "Radio enable"))},
 }
 LINK_SECONDS = 2.0  # a talk permit request is tied to a call from the same radio that starts this soon after it
