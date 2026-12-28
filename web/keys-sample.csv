@@ -1,0 +1,10 @@
+# ConvWatch encryption keys. One key per line. Replace the EXAMPLE lines with your own; lines that start with # or EXAMPLE are skipped.
+# ID: fill in hex or decimal, whichever your software shows. If you fill in both they must match. Use the KID; not the CKR or slot number.
+# Type: AES-256 (64 digits); DES-OFB or DES-XL (16 digits); ADP or ARC4 (10 digits). Leave it blank to go by the length.
+# Key: upper or lower case. Spaces and dashes are fine. In Excel; format the ID and key columns as Text first or it will damage them.
+# This file holds your keys in plain text. Delete it after importing.
+name,key_id_hex,key_id_decimal,type,key
+EXAMPLE Dispatch,001F,,AES-256,0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+EXAMPLE Fireground,,100,AES-256,00112233 44556677 8899aabb ccddeeff 00112233 44556677 8899aabb ccddeeff
+EXAMPLE Mutual Aid,00C8,200,DES-OFB,0123456789abcdef
+EXAMPLE Tactical,0005,,ADP,01-23-45-67-89

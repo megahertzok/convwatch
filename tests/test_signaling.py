@@ -3,6 +3,8 @@ import os, sqlite3, sys, tempfile, time, unittest
 
 DATA = tempfile.mkdtemp()
 os.environ["CONVWATCH_DATA"] = DATA
+for name in ("core", "radio"):  # another test file may have loaded these with its own empty folder
+    sys.modules.pop(name, None)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 # A database from before the signaling log existed, holding the message the way it used to be stored.

@@ -16,6 +16,8 @@ HELP = """Usage: sudo convwatch <command>
   update            Update from GitHub now
   rollback          Go back to the version before the last update
   driver            Reinstall the RTL-SDR driver
+  dongles           List RTL-SDR dongles, and how to tell twins apart
+  dongles serial X  Write serial number X to the only dongle plugged in
   tunnel            Optional: set up remote access through Cloudflare
   tunnel off        Turn remote access off
   passkey [user]    Make a one-time link that adds a passkey
@@ -173,6 +175,32 @@ def rollback():
         task("rollback")
 
 
+def dongles(args):
+    sys.path.insert(0, SRC)
+    import hardware
+    found = hardware.rtl_dongles()
+    if args[:1] == ["serial"]:
+        if len(args) != 2 or not args[1].isalnum() or not 3 <= len(args[1]) <= 16:
+            sys.exit("Use 3 to 16 letters or digits, such as: sudo convwatch dongles serial 00000002")
+        if len(found) != 1:
+            sys.exit(f"{len(found)} dongles are plugged in. Leave only the one you want to change, then run this again.")
+        run("systemctl", "stop", "convwatch")
+        code = run("/opt/dsd-neo/bin/rtl_eeprom", "-s", args[1]).returncode
+        run("systemctl", "start", "convwatch")
+        if code:
+            sys.exit("The serial was not changed. The reason is above.")
+        print("\nUnplug it and plug it back in. Then plug in the others and add it under Settings, Receivers.")
+        return
+    for d in found:
+        print(f"{d['index']}. {d['name']}, serial {d['serial'] or 'none'}" + (f"\n   {d['problem']}" if d["problem"] else ""))
+    if not found:
+        print("Linux sees no RTL-SDR on USB. Try another port, then check: sudo dmesg | tail -20")
+    serials = [d["serial"] for d in found]
+    if len(set(serials)) < len(serials):
+        print("\nSome share a serial number, so they can swap places after a restart. To fix it, leave only one of\n"
+              "them plugged in and run: sudo convwatch dongles serial 00000002")
+
+
 def list_passkeys(args):
     ks = data("passkeys.json", [])
     if args[:1] == ["remove"]:
@@ -201,7 +229,7 @@ def main():
                 "restart": lambda: sys.exit(run("systemctl", "restart", "convwatch").returncode),
                 "logs": lambda: run("journalctl", "-u", "convwatch", "-n", "50", "-f", "-o", "cat"),
                 "url": lambda: print("\n".join(urls())), "update": lambda: task("update"),
-                "driver": lambda: task("rtl-driver"), "tunnel": lambda: tunnel(args),
+                "driver": lambda: task("rtl-driver"), "dongles": lambda: dongles(args), "tunnel": lambda: tunnel(args),
                 "passkeys": lambda: list_passkeys(args)}
     if cmd not in commands:
         print(HELP)

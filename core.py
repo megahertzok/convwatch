@@ -1,5 +1,5 @@
 """Shared pieces: where things live, settings, encryption keys, the database, and the live fan-out."""
-import json, os, queue, re, sqlite3, sys, threading
+import csv, json, os, queue, re, sqlite3, sys, threading
 
 import mmdvm, signaling
 
@@ -183,6 +183,24 @@ def have_key(alg, kid):
     return bool(k) and k.get("type", "aes256") == TYPE_OF.get(alg)
 
 
+def clean_hex(material):
+    return re.sub(r"[\s:,-]", "", str(material)).lower().removeprefix("0x")
+
+
+def check_key(kid, kind, hexkey, others):
+    """Raise unless this key can join the others in the decoder's keyring."""
+    if kind not in KEY_TYPES:
+        raise Bad("Choose a key type.")
+    title, digits, _ = KEY_TYPES[kind]
+    if not re.fullmatch(r"[0-9a-f]*", hexkey):
+        raise Bad("Keys use only the digits 0 to 9 and the letters A to F.")
+    if len(hexkey) != digits:
+        raise Bad(f"{'An' if title[0] == 'A' else 'A'} {title} key is {digits} hex digits. That was {len(hexkey)}.")
+    for other, v in others.items():
+        if key_cells(int(other, 16), v.get("type", "aes256")) & key_cells(kid, kind):
+            raise Bad(f"Key ID {kid:04X} clashes with {other} inside the decoder, which cannot hold both. Remove one of them.")
+
+
 def add_key(kid_text, label, kind, material, replace):
     kid_text = str(kid_text).strip().upper().removeprefix("0X")
     if not re.fullmatch(r"[0-9A-F]{1,4}", kid_text):
@@ -194,24 +212,92 @@ def add_key(kid_text, label, kind, material, replace):
             raise Bad("That key was removed. Add it again.")
         if name in keys and name != replace:
             raise Bad(f"Key ID {name} is already in the list. Edit that one instead.")
-        hexkey = re.sub(r"[\s:,-]", "", str(material)).lower().removeprefix("0x")
+        hexkey = clean_hex(material)
         if replace is not None and not hexkey:  # editing the name or ID only
             hexkey, kind = keys[replace]["key"], keys[replace].get("type", "aes256")
-        if kind not in KEY_TYPES:
-            raise Bad("Choose a key type.")
-        title, digits, _ = KEY_TYPES[kind]
-        if not re.fullmatch(r"[0-9a-f]*", hexkey):
-            raise Bad("Keys use only the digits 0 to 9 and the letters A to F.")
-        if len(hexkey) != digits:
-            raise Bad(f"{'An' if title[0] == 'A' else 'A'} {title} key is {digits} hex digits. That was {len(hexkey)}.")
-        for other, v in keys.items():
-            if other != replace and key_cells(int(other, 16), v.get("type", "aes256")) & key_cells(kid, kind):
-                raise Bad(f"Key ID {name} clashes with {other} inside the decoder, which cannot hold both. "
-                          "Remove one of them.")
+        check_key(kid, kind, hexkey, {k: v for k, v in keys.items() if k != replace})
         old = keys.pop(replace, None) if replace is not None else None
         keys[name] = {"label": label, "type": kind, "key": hexkey}
         save_keys()
     return name, not old or old["key"] != hexkey or replace != name
+
+
+KEY_WORDS = {"AES": "aes256", "AES256": "aes256", "DES": "des", "DESOFB": "des", "DESXL": "des", "ADP": "adp", "ARC4": "adp", "RC4": "adp"}
+SPREADSHEET = "Format the column as Text in the spreadsheet, then enter it again."
+
+
+def csv_key(row):
+    """One line of an import file to (kid, label, kind, key)."""
+    get = lambda *names: next((row[n] for n in names if row.get(n)), "")
+    hexid, decid = get("keyidhex", "kidhex").upper().removeprefix("0X"), get("keyiddecimal", "keyiddec", "kiddecimal", "kiddec")
+    if not hexid and not decid:
+        raise Bad("No key ID.")
+    if re.search(r"\dE\+\d", hexid) or re.search(r"[eE.]", decid):
+        raise Bad("The spreadsheet changed this key ID. " + SPREADSHEET)
+    if hexid and not re.fullmatch(r"[0-9A-F]{1,4}", hexid) or decid and not (decid.isdigit() and len(decid) < 9 and int(decid) <= 0xFFFF):
+        raise Bad("Key ID must be 0000 to FFFF hex, or 0 to 65535 decimal.")
+    kid = int(hexid, 16) if hexid else int(decid)
+    if hexid and decid and kid != int(decid):
+        raise Bad(f"Hex {hexid} is decimal {kid}, but the decimal column says {decid}.")
+    raw = get("key", "keyvalue", "keydata")
+    if not raw:
+        raise Bad("No key.")
+    if re.search(r"\d[eE]\+\d", raw):
+        raise Bad("The spreadsheet turned this key into a rounded number, so it is lost. " + SPREADSHEET)
+    key, word = clean_hex(raw), re.sub(r"[^A-Z0-9]", "", get("type", "algorithm").upper())
+    kind = KEY_WORDS.get(word) if word else next((k for k, t in KEY_TYPES.items() if t[1] == len(key)), "")
+    if word and not kind:
+        raise Bad("Type must be AES-256, DES-OFB, DES-XL or ADP.")
+    if not kind:
+        raise Bad(f"A key is 64, 16 or 10 hex digits. That was {len(key)}.")
+    if len(key) < KEY_TYPES[kind][1] and key.isdigit():
+        raise Bad(f"{len(key)} digits is too short. If a spreadsheet dropped leading zeros: " + SPREADSHEET)
+    return kid, get("name", "label", "alias")[:60], kind, key
+
+
+def import_keys(text, save):
+    """Check a whole file, and save its good lines if asked. The answer never contains key material."""
+    lines = [(n, x) for n, x in enumerate(str(text).lstrip("\ufeff").splitlines(), 1) if x.strip(" ,;\t\"") and not x.lstrip("\" ").startswith("#")]
+    if not lines:
+        raise Bad("That file has no lines to import. Start from the sample file.")
+    mark = max(",;\t", key=lines[0][1].count)
+    cells = lambda x: [c.strip() for c in next(csv.reader([x], delimiter=mark))]
+    head = [re.sub(r"[^a-z0-9]", "", c.lower()) for c in cells(lines[0][1])]
+    if not {"key", "keyvalue", "keydata"} & set(head) or not any(h.startswith(("keyid", "kid")) for h in head):
+        raise Bad("The first line must name the columns, such as name,key_id_hex,key_id_decimal,type,key. Start from the sample file.")
+    out, seen = [], {}
+    with lock:
+        new = dict(keys)
+        for n, x in lines[1:]:
+            r = {"line": n, "name": "", "kid": "", "type": "", "result": "error", "why": ""}
+            out.append(r)
+            row = dict(zip(head, cells(x)))
+            r["name"] = (row.get("name") or row.get("label") or "")[:60]
+            if r["name"].upper().startswith("EXAMPLE"):
+                r["result"] = "example"
+                continue
+            try:
+                kid, label, kind, key = csv_key(row)
+                name = f"{kid:04X}"
+                r.update(kid=name, type=kind)
+                if name in seen:
+                    raise Bad(f"Line {seen[name]} already has this key ID.")
+                check_key(kid, kind, key, {k: v for k, v in new.items() if k != name})
+            except Bad as e:
+                r["why"] = str(e)
+                continue
+            seen[name] = n
+            old = new.get(name)
+            label = label or (old["label"] if old else "")
+            new[name] = {"label": label, "type": kind, "key": key}
+            r["result"] = "new" if not old else "same" if old == new[name] else "renamed" if old["key"] == key and old.get("type", "aes256") == kind else "replaced"
+            r["was"] = old["label"] if old else ""
+        fresh = any(r["result"] in ("new", "replaced") for r in out)
+        if save and new != keys:
+            keys.clear()
+            keys.update(new)
+            save_keys()
+    return out, fresh
 
 
 def key_list():

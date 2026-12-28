@@ -21,6 +21,34 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 > **This is a hobby project.** It is not meant for commercial, public safety or life-safety use. Do not rely on it to
 > catch an emergency. Use it at your own risk. See [About this project](#about-this-project).
 
+## Shopping list
+
+What I would buy to build one. These are plain links, not affiliate links, and I make nothing from them. Listings change, so
+check the details before you order.
+
+| Part | What it is for | Link |
+|---|---|---|
+| Raspberry Pi 5 kit | The computer. Pick a version that includes the 27 W power supply, or buy one with it | [iRasptek Raspberry Pi 5 kit with active cooler](https://www.amazon.com/dp/B0D4TH2BS1) |
+| USB radio receiver | Hears the radio traffic. One covers about 1.9 MHz at a time, so buy a second for channels farther apart | [RTL-SDR Blog dongle](https://www.amazon.com/dp/B0H2X7CGQQ) |
+| Antenna | Tri-band: VHF, UHF and 700/800 MHz. Check that it covers your frequency | [Tram pre-tuned tri-band NMO antenna](https://www.amazon.com/dp/B0FBT62GYG) |
+| Antenna mount | Magnetic base for the antenna, with about 16 feet of cable ending in a PL-259 plug | [HYS TC-MB90 NMO magnetic mount](https://www.amazon.com/dp/B077HWTJTL) |
+| Adapter | Joins the mount's PL-259 plug to the dongle | [CNARIO SMA to UHF adapter](https://www.amazon.com/dp/B0DXCYMT2S) |
+
+You also need:
+
+- **A microSD card,** 32 GB or larger, unless your kit includes one. Recordings are small. A better card lasts longer.
+- **A steel surface under the magnetic mount,** such as a filing cabinet or a baking sheet. The antenna needs the metal to
+  work properly, not only to hold on.
+
+Good to know:
+
+- The adapter has to be **SMA male** on one end and **SO-239 (UHF female)** on the other. The dongle's jack is SMA female and
+  the mount's cable is PL-259 male.
+- A short adapter *cable* is easier on the dongle than a solid adapter, because a heavy coax cable pulls on the USB port.
+- RTL-SDR Blog V3, V4 and V4L dongles are all supported. ConvWatch builds its own driver, new enough for the V4L.
+- A Raspberry Pi 4 works too. That is what mine runs on.
+- Two dongles usually ship with the same serial number. Run `sudo convwatch dongles` for how to tell them apart.
+
 ## Install
 
 You do not need a Raspberry Pi. Any 64-bit Linux computer with systemd works, including a mini PC.
@@ -41,7 +69,7 @@ sudo convwatch/install.sh
 
 On CentOS Stream, Rocky, Alma or Fedora, use `sudo dnf install -y git` for the first line. The rest is the same.
 
-It asks for the administrator's username and password. Everyone else is added in the web page. The decoder is compiled on your computer, which is the slow part of the install.
+It asks for the administrator's username and password first, then shows its progress. Everyone else is added in the web page. The decoder is compiled on your computer, which is the slow part of the install.
 Then open `https://<its address>:8443`. The browser warns about the certificate because ConvWatch made its own.
 Accept it once, sign in, and add your channel under Settings, Channels.
 
@@ -108,6 +136,10 @@ Under Settings, add the key ID (KID) your radios use and the key. Use the KID, n
 box and a decimal box for the ID, and each fills in the other. Not sure of the KID? Key up once: Settings lists key IDs heard
 on the air that you have no key for. The call log shows a key's name instead of its ID once you name it.
 
+To load many keys at once, download the sample CSV from that page, fill it out and import it. ConvWatch shows what it will do
+with each line before it saves anything. Key IDs can be hex or decimal, and keys can be upper or lower case. In Excel, format
+the ID and key columns as Text first, or it will quietly damage them. Delete the file afterward, because it holds your keys.
+
 Keys never appear in the web page again after you save them. They are stored **unencrypted** on the server in
 `/var/lib/convwatch`, readable only by the service and root. Recordings are stored decrypted. Anyone who takes the disk
 or SD card has both.
@@ -164,6 +196,7 @@ sudo convwatch users             list who can sign in
 sudo convwatch logs              follow the service log
 sudo convwatch update            update from GitHub now
 sudo convwatch rollback          go back to the version before the last update
+sudo convwatch dongles           list RTL-SDR dongles, and give twins their own serial number
 sudo convwatch driver            reinstall the RTL-SDR driver
 sudo convwatch tunnel            optional: set up remote access (tunnel off turns it off)
 sudo convwatch passkey [user]    make a one-time link that adds a passkey

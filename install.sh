@@ -5,6 +5,9 @@
 # The web service has no root rights. It asks for one of these fixed tasks by writing its name to
 # /var/lib/convwatch/admin.request, which systemd passes to "install.sh requested".
 set -euo pipefail
+if [ -z "${CW_UTF8:-}" ]; then # asked before the language is changed below
+  if [ "$(locale charmap 2>/dev/null)" = UTF-8 ]; then export CW_UTF8=1; else export CW_UTF8=0; fi
+fi
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 HOME_DIR=/opt/convwatch SRC=$HOME_DIR/repo BACKUP=/var/lib/convwatch-backup DATA=/var/lib/convwatch ADMIN=/var/lib/convwatch-admin CONF=/etc/convwatch
 DSD=/opt/dsd-neo BUILD=/var/cache/convwatch-build
@@ -13,6 +16,7 @@ RTL_URL=https://github.com/osmocom/rtl-sdr RTL_REF=797f8143266d983c56d8f35d2d442
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 
 say() { printf '\n== %s\n' "$*"; }
+mark() { if [ -n "${CW_PROGRESS:-}" ]; then echo "@@$*"; fi; } # read by progress.py
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run this with sudo."
 
@@ -39,6 +43,7 @@ PY
 }
 
 packages() {
+  mark step packages
   say "Installing system packages"
   if command -v dnf >/dev/null; then
     # CentOS Stream, Rocky, Alma and RHEL keep the SDR libraries in EPEL and CRB.
@@ -69,6 +74,7 @@ jobs() { # Compiling needs about 1 GB of memory per job; a small Pi runs out wit
 
 rtl_driver() { # [force]
   if [ "${1:-}" = force ] || [ "$(cat $DSD/.rtl-ref 2>/dev/null)" != 2.0.3 ]; then
+    mark step driver
     say "Building the RTL-SDR driver"
     rm -rf $BUILD/rtl-sdr && fetch $RTL_URL $RTL_REF $BUILD/rtl-sdr
     cmake -S $BUILD/rtl-sdr -B $BUILD/rtl-sdr/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DSD \
@@ -110,9 +116,13 @@ release_dongle() { # Blocking the TV driver only helps at the next boot. This ta
   if tv_holds; then echo "The TV driver still holds the dongle. Restart this computer to finish."; touch /run/convwatch-reboot; fi
 }
 
+decoder_ref() { echo "$DSD_REF/2.0.3/$(sha256sum "$HERE/decoder/signaling.patch" | cut -c1-12)"; }
+native_ref() { echo "$(cat "$HERE"/native/*.c | sha256sum | cut -c1-12)/2.0.3"; }
+
 decoder() {
-  local want; want="$DSD_REF/$(cat $DSD/.rtl-ref)/$(sha256sum "$HERE/decoder/signaling.patch" | cut -c1-12)"
+  local want; want=$(decoder_ref)
   [ "$(cat $DSD/.ref 2>/dev/null)" = "$want" ] && return 0
+  mark step decoder
   say "Building the DSD-neo decoder (this is the slow part)"
   # The build folder is kept, so the next small change compiles a few files instead of all of them.
   if [ "$(git -C $BUILD/dsd-neo rev-parse HEAD 2>/dev/null)" = "$DSD_REF" ]; then git -C $BUILD/dsd-neo checkout -q -f .
@@ -127,8 +137,9 @@ decoder() {
 }
 
 native() { # Our own two small programs: several channels on one dongle, and analog signaling.
-  local want; want="$(cat "$HERE"/native/*.c | sha256sum | cut -c1-12)/$(cat $DSD/.rtl-ref)"
+  local want; want=$(native_ref)
   [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$want" ] && return 0
+  mark step native
   say "Building the scanner and tone decoder"
   mkdir -p $HOME_DIR/bin
   gcc -O3 -ffast-math -I$DSD/include "$HERE/native/tuner.c" -o $HOME_DIR/bin/cwtuner -L$DSD/lib -Wl,-rpath,$DSD/lib -lrtlsdr -lm -lpthread
@@ -141,6 +152,7 @@ backup() { # Before a new version first runs: settings, users, keys and the call
   local was to
   was=$(cat $CONF/commit 2>/dev/null || git -C $SRC rev-parse -q --verify ORIG_HEAD || true)
   [ -n "$was" ] && [ "$was" != "$(git -C $SRC rev-parse HEAD)" ] || return 0
+  mark step backup
   say "Saving a backup"
   to=$BACKUP/$(date +%Y%m%d-%H%M%S)
   install -d -m 700 $BACKUP "$to"
@@ -162,6 +174,7 @@ rollback() {
   [ -n "$from" ] || die "There is no backup to go back to."
   was=$(cat "$from/commit")
   git -C $SRC cat-file -e "$was" 2>/dev/null || die "The earlier version is no longer in the local copy."
+  mark plan back restart; mark step back
   say "Going back to version $(git -C $SRC log -1 --date=short --format='%cd (%h)' "$was")"
   systemctl stop convwatch
   git -C $SRC checkout -q -f -B "$(git -C $SRC rev-parse --abbrev-ref HEAD)" "$was"
@@ -173,11 +186,13 @@ rollback() {
   sed -i 's/"auto_update": true/"auto_update": false/' $DATA/settings.json
   git -C $SRC log -1 --date=short --format='%cd (%h)' > $CONF/version; echo "$was" > $CONF/commit
   rm -rf "$from"
+  mark step restart
   systemctl start convwatch
   echo "Done. Nightly updates are off so this version stays. Your calls and recordings are all still here."
 }
 
 check() {
+  mark plan github; mark more; mark step github
   local branch; branch=$(git -C $SRC rev-parse --abbrev-ref HEAD)
   git -C $SRC fetch -q origin "$branch"
   git -C $SRC rev-list --count HEAD..FETCH_HEAD > $ADMIN/behind
@@ -187,6 +202,7 @@ check() {
 }
 
 service() {
+  mark step service
   say "Setting up the service"
   getent group plugdev >/dev/null || groupadd -r plugdev
   getent group dialout >/dev/null || groupadd -r dialout
@@ -294,21 +310,31 @@ U
   systemctl enable -q convwatch convwatch-admin.path convwatch-nightly.timer convwatch-booted
 }
 
-set_password() {
+WHO="" PASS=""
+ask_admin() { # Asked before the long part, so nobody has to sit and wait for the question.
+  [ -s $DATA/users.json ] || [ -s $DATA/password ] && return 0
+  [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null || return 0
+  local b
+  echo; echo "Create the administrator. Everyone else is added in the web page."
+  while :; do
+    read -rp $'\nAdministrator username [admin]: ' WHO < /dev/tty; WHO=${WHO:-admin}
+    [[ $WHO =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{1,39}$ ]] || { echo "Use 2 to 40 letters, digits, dots, dashes, underscores or @."; continue; }
+    break
+  done
+  while :; do
+    read -rsp $'Password (8 or more characters): ' PASS < /dev/tty; echo
+    [ ${#PASS} -ge 8 ] || { echo "That is too short."; continue; }
+    read -rsp $'Type it again: ' b < /dev/tty; echo
+    [ "$PASS" = "$b" ] && break
+    echo "Those did not match."
+  done
+  echo; echo "That is all the questions. You can walk away now."
+}
+
+save_admin() {
   runuser -u convwatch -- python3 -B $SRC/server.py has-users && return 0
-  local a b who
-  if [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
-    echo; echo "Create the administrator. Everyone else is added in the web page."
-    while :; do
-      read -rp $'\nAdministrator username [admin]: ' who < /dev/tty; who=${who:-admin}
-      read -rsp $'Choose a ConvWatch password (8 or more characters): ' a < /dev/tty
-      read -rsp $'\nType it again: ' b < /dev/tty; echo
-      [ "$a" = "$b" ] || { echo "Those did not match."; continue; }
-      printf '%s\n' "$a" | runuser -u convwatch -- python3 -B $SRC/server.py set-password "$who" && break
-    done
-  else
-    echo "There is no administrator yet. Run: sudo convwatch password <username>"
-  fi
+  if [ -n "$PASS" ] && printf '%s\n' "$PASS" | runuser -u convwatch -- python3 -B $SRC/server.py set-password "$WHO" >/dev/null; then return 0; fi
+  echo "There is no administrator yet. Run: sudo convwatch password <username>"
 }
 
 copy_source() { # The running copy is its own clone, owned by root, so updates never depend on your folder.
@@ -322,19 +348,35 @@ copy_source() { # The running copy is its own clone, owned by root, so updates n
 }
 
 update() {
+  mark plan github; mark step github
   say "Checking GitHub"
   local branch old
   branch=$(git -C $SRC rev-parse --abbrev-ref HEAD) old=$(git -C $SRC rev-parse HEAD)
   git -C $SRC fetch -q origin "$branch"
   git -C $SRC merge -q --ff-only FETCH_HEAD
-  if [ "$old" = "$(git -C $SRC rev-parse HEAD)" ]; then echo "Already up to date."; return 0; fi
+  if [ "$old" = "$(git -C $SRC rev-parse HEAD)" ]; then mark more; echo "Already up to date."; return 0; fi
   git -C $SRC log --oneline "$old..HEAD"
   bash $SRC/install.sh apply   # the new version's own steps
 }
 
-apply() { packages; rtl_driver; decoder; native; backup; service; systemctl restart convwatch convwatch-admin.path; }
+plan() { # Only the steps that have something to do, so the percentage means something.
+  local steps=packages
+  [ "$(cat $DSD/.rtl-ref 2>/dev/null)" = 2.0.3 ] || steps+=" driver"
+  [ "$(cat $DSD/.ref 2>/dev/null)" = "$(decoder_ref)" ] || steps+=" decoder"
+  [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$(native_ref)" ] || steps+=" native"
+  mark more "$steps service restart"
+}
+
+restart() {
+  mark step restart
+  [ -z "${CW_PROGRESS:-}" ] || sleep 3 # long enough for an open web page to hear that it is about to lose us
+  systemctl restart convwatch convwatch-admin.path
+}
+
+apply() { plan; packages; rtl_driver; decoder; native; backup; service; restart; }
 
 serial_setup() {
+  mark plan serial; mark step serial
   command -v raspi-config >/dev/null || die "This step is only for a Raspberry Pi with an MMDVM hat."
   raspi-config nonint do_serial_cons 1
   raspi-config nonint do_serial_hw 0
@@ -346,6 +388,7 @@ serial_setup() {
 }
 
 tunnel_on() {
+  mark plan tunnel; mark step tunnel
   local t=""
   if [ -f $DATA/tunnel.token ]; then t=$(head -c 4096 $DATA/tunnel.token | tr -d '\r\n'); rm -f $DATA/tunnel.token; fi
   [[ $t =~ ^eyJ[A-Za-z0-9_=-]{40,}$ ]] || die "No valid tunnel token was given."
@@ -366,7 +409,7 @@ tunnel_on() {
   echo "Tunnel connected."
 }
 
-tunnel_off() { systemctl disable -q --now convwatch-tunnel; rm -f $CONF/tunnel.token; echo "Tunnel is off."; }
+tunnel_off() { mark plan tunnel; mark step tunnel; systemctl disable -q --now convwatch-tunnel; rm -f $CONF/tunnel.token; echo "Tunnel is off."; }
 
 task() { # Runs one task with its output kept for the web page.
   local action=$1; shift
@@ -374,9 +417,18 @@ task() { # Runs one task with its output kept for the web page.
   exec 9>/run/convwatch-task.lock; flock -n 9 || die "Another ConvWatch task is running."
   : > $ADMIN/log.txt; chmod 644 $ADMIN/log.txt
   status running "$action" ""
-  if bash "$HERE/install.sh" "$@" 9>&- > >(tee -a $ADMIN/log.txt) 2>&1; then status done "$action" ""
+  if { command -v python3 && [ -f "$HERE/progress.py" ]; } >/dev/null; then
+    local version; version=$(sed -n 's/^## \([^ ]*\).*/version \1/p' "$HERE/CHANGELOG.md" 2>/dev/null | head -1)
+    [ "$action" = install ] || version=""
+    # A copy, because an update replaces the file while it runs.
+    install -m 644 "$HERE/progress.py" $ADMIN/progress.py; rm -f $ADMIN/progress.json
+    { local code=0; CW_PROGRESS=1 bash "$HERE/install.sh" "$@" 2>&1 || code=$?; echo "@@exit $code"; echo $code > $ADMIN/code; } 9>&- \
+      | python3 $ADMIN/progress.py $ADMIN "$action" "$version" 9>&- || true
   else
-    sleep 0.3
+    { local code=0; bash "$HERE/install.sh" "$@" 2>&1 || code=$?; echo $code > $ADMIN/code; } 9>&- | tee -a $ADMIN/log.txt
+  fi
+  if [ "$(cat $ADMIN/code)" = 0 ]; then status done "$action" ""
+  else
     status failed "$action" "$(grep -a '^ERROR: ' $ADMIN/log.txt | tail -1 | cut -c8- || true)"
     return 1
   fi
@@ -387,9 +439,10 @@ case "${1:-install}" in
     case "$(uname -m)/$(getconf LONG_BIT)" in aarch64/64|x86_64/64) ;; *) die "ConvWatch needs a 64-bit system. On a Pi, use Raspberry Pi OS (64-bit)." ;; esac
     command -v systemctl >/dev/null || die "ConvWatch needs a system that uses systemd."
     command -v git >/dev/null || packages
+    ask_admin
     copy_source
     HERE=$SRC task install apply
-    set_password
+    save_admin
     systemctl start convwatch-admin.path
     say "ConvWatch is running"
     echo "Open https://$(hostname -I | awk '{print $1}'):8443 and accept the certificate warning once."
@@ -416,7 +469,7 @@ case "${1:-install}" in
   do-rollback) rollback ;;
   do-rtl-driver)
     if tv_holds && [ -f $DSD/.rtl-ref ]; then rtl_driver; systemctl restart convwatch; exit 0; fi # nothing to rebuild
-    packages; systemctl stop convwatch || true; rtl_driver force; decoder; native; systemctl start convwatch ;;
+    mark plan packages driver restart; packages; systemctl stop convwatch || true; rtl_driver force; decoder; native; mark step restart; systemctl start convwatch ;;
   do-serial-setup) serial_setup ;;
   do-tunnel-on) tunnel_on ;;
   do-tunnel-off) tunnel_off ;;

@@ -106,16 +106,17 @@ async function hardware() {
   const h = await api('hardware'), rows = [];
   const add = (name, text, problem, btn, fn) => rows.push(el('div', {className: problem ? 'problem' : ''}, icon(name), el('div', {}, el('span', {textContent: text[0]}), el('small', {textContent: text[1]})), ...(btn ? [button(btn, fn)] : [])));
   const same = {}; for (const d of h.rtl) same[d.serial] = (same[d.serial] || 0) + 1;
-  const used = S.receivers.filter(r => r.source === 'rtl').map(r => r.device), spare = S.receivers.find(r => !S.channels.some(c => c.receiver === r.id));
+  // Which physical dongle each saved receiver opens. With twin serials the driver opens the first one it finds.
+  const opens = dev => (h.rtl.find(d => d.serial === dev) || h.rtl.find(d => String(d.index) === dev))?.index, used = S.receivers.filter(r => r.source === 'rtl').map(r => opens(r.device)), spare = S.receivers.find(r => !S.channels.some(c => c.receiver === r.id));
   for (const d of h.rtl) {
     const id = d.serial && same[d.serial] === 1 && /^[A-Za-z0-9_-]{1,32}$/.test(d.serial) ? (/^[0-9]{1,7}$/.test(d.serial) ? String(d.index) : d.serial) : String(d.index);
-    const mine = used.includes(id) || used.includes(String(d.index)) || used.includes(d.serial), text = `RTL-SDR number ${d.index}` + (d.serial ? `, serial ${d.serial}` : '');
+    const mine = used.includes(d.index), text = `RTL-SDR number ${d.index}` + (d.serial ? `, serial ${d.serial}` : '');
     if (d.problem) add('usb', [d.name, d.problem], true, 'Fix driver', () => task('rtl-driver'));
     else add('usb', [d.name, text + (mine ? ', in use' : '')], false, mine ? '' : 'Use this', () => editReceiver(spare, {source: 'rtl', device: id}));
   }
   if (!h.rtl.length) add('usb', ['No RTL-SDR dongle found', 'Plug it in, then scan again.'], S.receivers.some(r => r.source === 'rtl'));
   else if (!h.driver) add('usb', ['RTL-SDR driver not installed', 'ConvWatch needs its own copy for current dongles.'], true, 'Install driver', () => task('rtl-driver'));
-  if (h.rtl.length > 1 && Object.values(same).some(n => n > 1)) add('usb', ['Two dongles share a serial number', 'Their numbers can swap after a restart. Give one a new serial with rtl_eeprom -s.'], true);
+  if (h.rtl.length > 1 && Object.values(same).some(n => n > 1)) add('usb', ['Two dongles share a serial number', 'They can swap places after a restart. Give one its own serial: run "sudo convwatch dongles" on the server for the steps.'], true);
   for (const m of modems) m.error ? add('chip', [m.port, m.error], true) : add('chip', [m.name, `${m.port} at ${m.baud}` + (m.in_use ? ', in use now' : '')], false, m.in_use ? '' : 'Use this', () => editReceiver(spare, {source: 'mmdvm', modem_port: m.port, modem_baud: m.baud}));
   if (h.header.pi && !h.header.ready) add('chip', ['GPIO serial port is off', 'Only needed for an MMDVM hat. Turning it on disables Bluetooth on the Pi.'], false, 'Turn on', async () => { if (confirm('Turn on the GPIO serial port for an MMDVM hat? This disables Bluetooth and needs a restart.')) await task('serial-setup'); });
   if (h.rtl.some(d => !d.problem) && h.driver) add('usb', ['RTL-SDR driver installed', 'Version ' + h.driver], false, 'Reinstall driver', () => task('rtl-driver'));
@@ -170,6 +171,17 @@ function keyDialog(k = {}) {
   (k.kid ? e.label : e.label).focus();
 }
 $('#addkey').onclick = () => keyDialog();
+$('#keys-file').onchange = guard(async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const csv = await file.text(); e.target.value = '';
+  const {rows} = await api('keys/import', {csv}), count = r => rows.filter(x => x.result === r).length, s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const good = rows.filter(r => ['new', 'replaced', 'renamed'].includes(r.result)).length, bad = count('error');
+  const f = openDialog('#import-dialog', 'Import keys', async () => { await api('keys/import', {csv, save: true}); toast(s(good, 'key') + ' imported'); });
+  const RESULT = {new: 'New', same: 'Already loaded', renamed: 'New name', replaced: 'Replaces the key loaded now', example: 'Example, skipped', error: ''};
+  $('#import-sum').textContent = !good ? bad ? 'Nothing to import. Fix the lines below and try again.' : count('example') === rows.length ? 'This is the sample file with nothing filled in yet.' : 'Every key in this file is already loaded.' : s(good, 'key') + ' ready to import.' + (bad ? ` ${s(bad, 'line')} with a problem will be skipped.` : '');
+  $('#import-rows').replaceChildren(...rows.map(r => el('tr', {className: r.result}, el('td', {textContent: 'Line ' + r.line}), el('td', {textContent: r.name || 'No name'}), el('td', {textContent: r.kid ? `${r.kid} (${parseInt(r.kid, 16)})` : ''}), el('td', {textContent: TYPES[r.type]?.[0] || ''}), el('td', {textContent: r.why || RESULT[r.result]}))));
+  f.querySelector('.primary').hidden = !good; f.querySelector('.primary').textContent = 'Import ' + s(good, 'key');
+});
 $('#key-cancel').onclick = () => $('#key-dialog').close();
 $('#key-dialog').addEventListener('close', () => $('#key-dialog form').reset());
 async function drawMissing() {
@@ -184,21 +196,27 @@ async function drawMissing() {
 
 // ---- system tasks
 const TASKS = {check: 'Checking GitHub for updates', update: 'Updating ConvWatch', 'rtl-driver': 'Repairing the RTL-SDR driver', 'serial-setup': 'Setting up the GPIO serial port', reboot: 'Restarting the server', 'tunnel-on': 'Starting the Cloudflare tunnel', 'tunnel-off': 'Turning off the tunnel'};
+const timeLeft = s => s == null ? 'Working out how long this takes' : s < 10 ? 'A few seconds left' : s < 55 ? 'Under a minute left' : `About ${Math.max(1, Math.round(s / 60))} min left`;
 function drawAdmin(a) {
   $('#ver').textContent = `Version ${a.version || 'unknown'}.` + (a.checked ? ` Last checked ${when(a.checked)}.` : '');
-  const busy = a.requested || (a.state === 'running' && a.action), box = $('#task'), failed = a.state === 'failed';
+  const busy = a.requested || (a.state === 'running' && a.action), box = $('#task'), failed = a.state === 'failed', p = busy && a.progress, away = p?.step === 'restart';
+  const what = TASKS[a.requested || a.action] || 'Working';
   watchTask.busy = !!busy; box.hidden = !busy && !failed && !a.reboot;
-  $('#task-title').textContent = busy ? TASKS[a.requested || a.action] || 'Working' : failed ? 'Last system task failed' : 'Restart needed';
-  $('#task-text').textContent = busy ? 'You can leave this page. The work continues on the server.' : failed ? a.message : 'The server must restart to finish.';
-  box.querySelector('button')?.remove();
+  $('#task-title').textContent = busy ? what : failed ? 'Last system task failed' : 'Restart needed';
+  $('#task-text').textContent = away ? 'Almost done. ConvWatch is restarting now, so this page goes quiet for a few seconds. It comes back by itself.'
+    : p ? `${p.pct}%. ${timeLeft(p.left)}. You can leave this page, the work continues on the server.` : busy ? 'Starting. You can leave this page, the work continues on the server.' : failed ? a.message || 'Open the details below to see why.' : 'The server must restart to finish.';
+  const pct = p ? p.pct : 0, bar = $('#task-bar'); bar.hidden = !busy; bar.firstChild.style.width = pct + '%'; bar.setAttribute('aria-valuenow', pct); bar.classList.toggle('wait', !p);
+  $('#task-steps').replaceChildren(...(p ? p.steps : []).map(s => el('li', {className: s.took != null ? 'done' : s.id === p.step ? 'now' : ''}, s.title, el('small', {textContent: s.took != null ? s.took ? secs(s.took * 1000) : '' : s.id === p.step && p.count ? `${p.count[0]} of ${p.count[1]} files` : ''}))));
+  const strip = $('#strip'); strip.hidden = !busy; strip.children[0].textContent = what; strip.children[1].textContent = away ? 'Restarting. This page comes back by itself.' : p ? `${pct}%, ${timeLeft(p.left).toLowerCase()}` : 'Starting'; strip.children[2].style.width = pct + '%';
+  box.querySelector(':scope>button')?.remove();
   if (!busy && a.reboot) { const b = el('button', {className: 'primary', textContent: 'Restart the server'}); b.style.justifySelf = 'start'; b.onclick = guard(async () => { if (confirm('Restart the server now? Monitoring stops for a minute or two.')) await task('reboot'); }); $('#task-text').after(b); }
-  $('#task-log').hidden = !a.log || (!busy && !failed); $('#task-log').textContent = a.log || ''; $('#task-log').scrollTop = 1e9;
+  $('#task-details').hidden = !a.log || (!busy && !failed); if (failed) $('#task-details').open = true; $('#task-log').textContent = a.log || ''; $('#task-log').scrollTop = 1e9;
   return busy;
 }
 async function task(action) { await api('admin', {action}); drawAdmin({...await api('admin'), requested: action}); watchTask(); }
 function watchTask() {
   clearTimeout(watchTask.t);
-  watchTask.t = setTimeout(async () => { try { const a = await api('admin'); if (watchTask.v && a.version !== watchTask.v) return location.reload(); if (!drawAdmin(a)) { toast(a.state === 'failed' ? 'That did not work. Details are under Settings.' : 'Done'); await init(); return refreshSettings(); } } catch {} watchTask(); }, 2500);
+  watchTask.t = setTimeout(async () => { try { const a = await api('admin'); if (watchTask.v && a.version !== watchTask.v) { try { sessionStorage.setItem('updated', '1'); } catch {} location.hash = 'settings/system'; return location.reload(); } if (!drawAdmin(a)) { toast(a.state === 'failed' ? 'That did not work. Details are under Settings.' : 'Done'); await init(); return refreshSettings(); } } catch {} watchTask(); }, 1200);
 }
 
 
@@ -334,4 +352,4 @@ function drawSettings(d) {
 }
 
 onForm('#login', async f => { await api('login', {username: f.username.value, password: f.password.value}); f.reset(); await enter(); });
-init().then(() => { connect(); route(); }).catch(e => { if ($('#login').hidden && $('#passkey').hidden) document.body.prepend(el('p', {className: 'empty', textContent: 'Cannot reach ConvWatch: ' + e.message})); });
+init().then(() => { connect(); route(); try { if (sessionStorage.getItem('updated')) { sessionStorage.removeItem('updated'); toast('Update finished. What is new is listed below.'); } } catch {} }).catch(e => { if ($('#login').hidden && $('#passkey').hidden) document.body.prepend(el('p', {className: 'empty', textContent: 'Cannot reach ConvWatch: ' + e.message})); });

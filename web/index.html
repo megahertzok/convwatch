@@ -36,6 +36,7 @@
     <button id="logout" class="signout">Sign out</button><button id="listen" aria-pressed="false"><span class="swap"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></span><span class="txt">Listen live</span></button>
   </header>
   <main>
+    <a id="strip" href="#settings/system" hidden><b></b><span></span><i></i></a>
     <div id="alarms"></div>
     <div id="offer" class="card offer" hidden><p>You signed in with a one-time code. Save a passkey on this device to come back without one.</p><button id="offer-yes" class="primary">Save a passkey</button><button id="offer-no">Not now</button></div>
     <section id="channels" aria-live="polite"></section>
@@ -122,11 +123,12 @@
           <div id="found" class="found" aria-live="polite"></div><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
       </section>
       <section data-cat="keys" data-title="Encryption keys" data-icon="key" data-admin hidden>
-        <div class="card" id="keybox"><div class="head"><h2>Encryption keys</h2><button type="button" class="primary" id="addkey" data-local>Add key</button></div>
+        <div class="card" id="keybox"><div class="head"><h2>Encryption keys</h2><div class="row" data-local><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" id="keys-file" accept=".csv,.txt,text/csv"></label><button type="button" class="primary" id="addkey">Add key</button></div></div>
           <div class="keytable" id="keywrap"><table><thead><tr><th>Name</th><th>Key ID (hex)</th><th>Decimal</th><th>Type</th><th>Calls</th><th>Last heard</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
           <p class="hint" id="keys-empty">No keys loaded. Encrypted calls are logged but muted.</p>
           <div id="missing"></div>
-          <p class="hint">A saved key is never shown again. Keys are stored unencrypted on the server. DMR basic privacy uses a key number, which you set on the channel itself.</p></div>
+          <p class="hint">A saved key is never shown again. Keys are stored unencrypted on the server. DMR basic privacy uses a key number, which you set on the channel itself.</p>
+          <p class="hint" data-local>Have a lot of keys? <a href="convwatch-keys-sample.csv" download>Download the sample CSV</a>, fill it out, and import it.</p></div>
       </section>
       <section data-cat="people" data-title="Users and roles" data-icon="users" data-admin hidden>
         <div class="card"><div class="head"><h2>Users</h2><button type="button" class="primary" id="adduser" data-local>Add user</button></div><div id="userlist" class="items"></div>
@@ -168,7 +170,7 @@
       </form>
       </section>
       <section data-cat="system" data-title="System" data-icon="gear" data-admin hidden>
-        <div class="card" id="task" hidden><h2 id="task-title"></h2><p id="task-text"></p><pre id="task-log" tabindex="0"></pre></div>
+        <div class="card" id="task" hidden><h2 id="task-title"></h2><div id="task-bar" class="big-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div><p id="task-text"></p><ol id="task-steps"></ol><details id="task-details"><summary>Show what it is doing</summary><pre id="task-log" tabindex="0"></pre></details></div>
         <form id="f-update" class="card" data-local><h2>Updates</h2><p id="ver"></p>
           <label class="check"><input name="auto_update" type="checkbox"> Update from GitHub every night</label>
           <p class="hint">Each update first saves a copy of your settings and call log. If an update goes wrong, run <code>sudo convwatch rollback</code> on the server.</p>
@@ -266,6 +268,10 @@
     <label class="check"><input type="checkbox" id="showkey"> Show key while typing</label>
     <p class="err" role="alert"></p>
     <div class="row"><button class="primary" value="save">Save</button><button value="another" id="key-another">Save and add another</button><button type="button" id="key-cancel">Cancel</button></div></form></dialog>
+  <dialog id="import-dialog" class="big"><form><h2>Import keys</h2><p id="import-sum"></p>
+    <div class="keytable"><table><thead><tr><th>Line</th><th>Name</th><th>Key ID</th><th>Type</th><th>Result</th></tr></thead><tbody id="import-rows"></tbody></table></div>
+    <p class="hint">Key values are never shown. The file still holds your keys in plain text, so delete it when you are done.</p>
+    <p class="err" role="alert"></p><div class="row"><button class="primary">Import</button><button type="button" class="cancel">Cancel</button></div></form></dialog>
   <dialog id="name-dialog"><form method="dialog"><h2 id="name-title"></h2>
     <label>Name <input name="name" maxlength="60" autocomplete="off"></label><p class="err" role="alert"></p>
     <div class="row"><button class="primary" value="save">Save</button><button type="button" id="name-calls">Show calls</button><button type="button" id="name-cancel">Cancel</button></div></form></dialog>

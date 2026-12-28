@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import queue
 
 import core, hardware, mmdvm, passkeys, radio, signaling, users
-from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, key_list, keys, live,
+from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, q, read_json, save_keys, settings, store_settings, write_private)
 
 APP = os.path.dirname(os.path.abspath(__file__))
@@ -150,6 +150,13 @@ def admin_info():
     except OSError:
         info["requested"] = ""
     info["helper"] = os.path.isdir(ADMIN)
+    if info.get("state") == "running" or info["requested"]:
+        try:
+            p = read_json(os.path.join(ADMIN, "progress.json"), None)
+        except ValueError:
+            p = None
+        if p and not p["done"] and p["time"] > time.time() - 60:
+            info["progress"] = p
     return info
 
 
@@ -348,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
               "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
-              "/leaflet.css": ("leaflet/leaflet.css", "text/css")}
+              "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
@@ -362,11 +369,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/receivers": ("admin", "save_receiver"), "/api/receivers/remove": ("admin", "remove_receiver"),
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
             "/api/codes/new": ("admin", "code_new"), "/api/codes/cancel": ("admin", "code_cancel"),
-            "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/admin": ("admin", "admin"),
+            "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/keys/import": ("admin", "keys_import"), "/api/admin": ("admin", "admin"),
             "/api/probe": ("admin", "probe"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
             "/api/users": ("admin", "user_save"), "/api/users/remove": ("admin", "user_remove"), "/api/users/signout": ("admin", "user_signout"),
             "/api/roles": ("admin", "role_save"), "/api/roles/remove": ("admin", "role_remove")}
-    LOCAL_ONLY = {"/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
+    LOCAL_ONLY = {"/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
                   "/api/users", "/api/users/remove", "/api/roles", "/api/roles/remove"}
 
     def allowed(self, need):
@@ -913,6 +920,12 @@ class Handler(BaseHTTPRequestHandler):
         if changed:
             radio.keys_changed()
         self.reply({"kid": kid})
+
+    def keys_import(self, b):
+        rows, fresh = import_keys(b.get("csv", ""), bool(b.get("save")))
+        if b.get("save") and fresh:
+            radio.keys_changed()
+        self.reply({"rows": rows})
 
     def key_remove(self, b):
         with lock:

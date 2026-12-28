@@ -2,6 +2,15 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.4 (2026-12-28)
+
+- New: import encryption keys from a CSV file, with a sample file to fill out. Upper and lower case both work.
+- New: installs and updates show the steps, a percentage and the time left, in the terminal and in the web page.
+- New: "sudo convwatch dongles" lists RTL-SDR dongles and can give one its own serial number.
+- New: shopping list in the README.
+- Changed: a fresh install asks its questions first, so you can walk away while it compiles.
+- Fixed: with two identical dongles, the second one was shown as already in use and could not be added.
+
 ## 1.3 (2026-12-28)
 
 - New: monitor several channels. Up to about 1.9 MHz apart, one dongle hears them all at once. Farther apart, it scans, after showing you what scanning can miss.
