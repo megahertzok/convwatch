@@ -13,7 +13,8 @@ def read(path):
         return ""
 
 
-def rtl_dongles(root="/sys/bus/usb/devices"):
+def rtl_dongles(root=None):
+    root = root or os.environ.get("CONVWATCH_USB", "/sys/bus/usb/devices")
     found = []
     for d in sorted(glob.glob(root + "/*")):
         if read(d + "/idVendor") != "0bda" or read(d + "/idProduct") not in RTL_IDS:

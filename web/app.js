@@ -84,6 +84,7 @@ function channelState(c) {
   const s = state.channels[c.id] || {decoder: 'starting', calls: []}, t = state.tuners[c.receiver], hops = t && t.stops.length > 1;
   const one = (main, sub = '', look = '') => ({rows: [{main, sub}], look});
   if (state.offline) return watchTask.busy ? one('Restarting ConvWatch', 'Part of the system task you started. This page reconnects by itself.') : one('Lost contact with the server', 'Reconnecting.', 'bad');
+  if (state.paused && !state.channels[c.id]?.calls.length && s.decoder === 'off') return one('Paused', 'Someone is labeling the receivers under Settings. Monitoring starts again when they finish.');
   if (t?.error) return one('Receiver problem', t.error, 'bad');
   if (s.decoder === 'running' && s.calls.length) return {rows: s.calls.map(describe), look: s.calls.some(x => x.emergency) ? 'emerg' : s.calls.some(x => x.have_key || x.hidden) ? 'on' : 'nokey'};
   if (s.decoder === 'starting' || s.decoder === 'off') return one('Starting decoder');

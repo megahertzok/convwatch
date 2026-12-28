@@ -116,13 +116,69 @@ async function hardware() {
   }
   if (!h.rtl.length) add('usb', ['No RTL-SDR dongle found', 'Plug it in, then scan again.'], S.receivers.some(r => r.source === 'rtl'));
   else if (!h.driver) add('usb', ['RTL-SDR driver not installed', 'ConvWatch needs its own copy for current dongles.'], true, 'Install driver', () => task('rtl-driver'));
-  if (h.rtl.length > 1 && Object.values(same).some(n => n > 1)) add('usb', ['Two dongles share a serial number', 'They can swap places after a restart. Give one its own serial: run "sudo convwatch dongles" on the server for the steps.'], true);
+  if (h.rtl.length > 1 && Object.values(same).some(n => n > 1)) add('usb', ['Two dongles share a serial number', 'They can swap places after a restart. Give each one its own.'], true, 'Label them', labelDongles);
   for (const m of modems) m.error ? add('chip', [m.port, m.error], true) : add('chip', [m.name, `${m.port} at ${m.baud}` + (m.in_use ? ', in use now' : '')], false, m.in_use ? '' : 'Use this', () => editReceiver(spare, {source: 'mmdvm', modem_port: m.port, modem_baud: m.baud}));
   if (h.header.pi && !h.header.ready) add('chip', ['GPIO serial port is off', 'Only needed for an MMDVM hat. Turning it on disables Bluetooth on the Pi.'], false, 'Turn on', async () => { if (confirm('Turn on the GPIO serial port for an MMDVM hat? This disables Bluetooth and needs a restart.')) await task('serial-setup'); });
   if (h.rtl.some(d => !d.problem) && h.driver) add('usb', ['RTL-SDR driver installed', 'Version ' + h.driver], false, 'Reinstall driver', () => task('rtl-driver'));
   $('#found').replaceChildren(...rows); $('#ports').replaceChildren(...h.ports.map(p => el('option', {value: p})));
 }
 $('#scan').onclick = guard(async () => { const b = $('#scan'); b.disabled = true; b.textContent = 'Scanning'; try { modems = await api('probe', {}); await hardware(); toast(modems.some(m => m.name) ? 'Found an MMDVM board' : 'Scan finished. No MMDVM board answered.'); } finally { b.disabled = false; b.textContent = 'Scan for hardware'; } });
+
+// ---- labeling dongles, one at a time
+async function labelDongles() {
+  const d = $('#label-dialog'), f = d.querySelector('form'), next = f.querySelector('.primary'), other = f.querySelector('.other'), stop = f.querySelector('.cancel'), body = f.querySelector('.body'), err = f.querySelector('.err');
+  const done = [], para = (...t) => el('p', {}, ...t), strong = t => el('strong', {textContent: t}), waiting = t => el('p', {className: 'waiting', textContent: t});
+  let seen = [], tick = null, live = true, complete = false, timer, acts = {};
+  const taken = () => new Set(done.map(x => x.serial)), suggest = () => { for (let n = 1; ; n++) { const s = 'CW' + String(n).padStart(2, '0'); if (!taken().has(s)) return s; } };
+  // One screen. watch(list) runs each second with the dongles plugged in, and may move on by itself.
+  function screen(step, title, content, {go, label = 'Next', alt, altLabel, watch, ready = true} = {}) {
+    err.textContent = ''; f.querySelector('h2').textContent = title; body.replaceChildren(...content);
+    f.querySelector('.trail').replaceChildren(...['Get ready', 'Label each one', 'Assign them'].map((t, i) => el('li', {className: i < step ? 'done' : i === step ? 'now' : '', textContent: t})));
+    next.hidden = !go; next.textContent = label; next.disabled = !ready; other.hidden = !alt; other.textContent = altLabel || ''; acts = {go, alt}; tick = watch;
+  }
+  const run = async fn => { err.textContent = ''; next.disabled = other.disabled = true; try { await fn(); } catch (e) { err.textContent = e.message; next.disabled = false; } other.disabled = false; };
+  f.onsubmit = e => { e.preventDefault(); if (acts.go && !next.disabled) run(acts.go); }; other.onclick = () => run(acts.alt); stop.onclick = () => d.close();
+  async function look() { if (!live) return; try { seen = (await api('dongles', {on: true})).rtl; if (live) tick?.(seen); } catch (e) { if (live) err.textContent = e.message; } if (live) timer = setTimeout(look, 1000); }
+  d.addEventListener('close', async () => { live = false; clearTimeout(timer); try { await api('dongles', {on: false}); await init(); await refreshSettings(); if (!complete && done.some(x => x.wrote)) alert('You stopped before the last step. Some dongles have a new serial number, but the receivers still look for the old ones. Run the guide again to finish. Dongles you already labeled keep their numbers.'); } catch (e) { toast(e.message); } }, {once: true});
+
+  const intro = () => screen(0, 'Label your dongles', [para('Each dongle gets its own serial number, and you write the same thing on the outside. After that ConvWatch always knows which is which, whatever port they are in.'),
+    el('ul', {className: 'tips'}, ...['Get a label maker, or a marker and some tape.', 'Have every dongle within reach, including the one in use now.', 'Monitoring pauses until you finish or stop.'].map(t => el('li', {textContent: t})))], {label: 'Start', go: async () => { clear(); await look(); }});
+  const clear = () => screen(1, 'Unplug every dongle', [para('Unplug all of them from the server, and from the hub if you use one.'), waiting('')], {watch: l => { if (!l.length) plug(); else body.lastChild.textContent = l.length === 1 ? 'One is still plugged in.' : l.length + ' are still plugged in.'; }});
+  const plug = () => screen(1, `Plug in ${done.length ? 'the next dongle' : 'the first dongle'}`, [para('Plug in ', strong('only one'), done.length ? ', one you have not labeled yet.' : '. Start with the one that is on your main antenna.'), waiting('Waiting for a dongle')],
+    {alt: done.length ? all : null, altLabel: 'That was the last one', watch: l => { if (l.length === 1) name(l[0]); else body.lastChild.textContent = l.length ? 'More than one is plugged in. Leave only one.' : 'Waiting for a dongle'; }});
+  function name(x) {
+    const again = done.find(y => y.serial === x.serial);
+    if (again) return screen(1, `This one is already labeled ${x.serial}`, [para('Unplug it and plug in a different one.')], {watch: l => { if (!l.length) plug(); }, alt: all, altLabel: 'That was the last one'});
+    const own = x.serial && !/^0*1?$/.test(x.serial) && /^[A-Za-z0-9]{3,16}$/.test(x.serial) && !/^[0-9]{1,7}$/.test(x.serial), i = el('input', {value: own ? x.serial : suggest(), maxLength: 16, autocapitalize: 'characters', spellcheck: false});
+    screen(1, 'Found it', [para(`${x.name}, serial number now ${x.serial || 'none'}.`), el('label', {}, 'New serial number, also what you write on it ', i), el('p', {className: 'hint', textContent: own ? 'This one already has its own serial number. Keep it, or type a new one.' : '3 to 16 letters and digits. Short is easier to write.'})], {label: own ? 'Use this' : 'Save to the dongle', watch: l => { if (!l.length) plug(); }, go: async () => {
+      const serial = i.value.trim(); if (taken().has(serial)) throw new Error('You already used that one. Pick another.');
+      if (!/^[A-Za-z0-9]{3,16}$/.test(serial) || /^[0-9]{1,7}$/.test(serial)) throw new Error('Use 3 to 16 letters and digits, with at least one letter unless it is 8 digits or longer.');
+      tick = null; if (serial !== x.serial) await api('dongles/serial', {serial}); done.push({serial, name: x.name, wrote: serial !== x.serial}); mark(serial);
+    }});
+    i.select();
+  }
+  const mark = serial => screen(1, `Write ${serial} on it`, [el('div', {className: 'sticker', textContent: serial}), para('Label it now, before you unplug it, so they cannot get mixed up. Then unplug it.'), waiting('Waiting for you to unplug it')], {watch: l => { if (!l.length) plug(); }});
+  function all() {
+    const rows = done.map(x => el('li', {}, el('b', {textContent: x.serial}), el('span')));
+    screen(2, `Plug ${done.length > 1 ? 'them all' : 'it'} back in`, [para('Put each one where it will stay, with its antenna connected.'), el('ul', {className: 'keys'}, ...rows), waiting('')], {watch: l => {
+      done.forEach((x, k) => rows[k].lastChild.textContent = l.some(y => y.serial === x.serial) ? 'Found' : 'Not plugged in yet');
+      const odd = l.filter(y => !done.some(x => x.serial === y.serial)), missing = done.filter(x => !l.some(y => y.serial === x.serial));
+      body.lastChild.textContent = odd.length ? `One dongle shows ${odd[0].serial || 'no serial number'}, which is not one you labeled. If you just wrote it, unplug it and plug it back in.` : missing.length ? 'If one does not show up, try another port, and check that its switch on the hub is on.' : 'All here.';
+      if (!missing.length && !odd.length) assign();
+    }, alt: done.length < 4 ? plugMore : null, altLabel: 'Label another one'});
+  }
+  const plugMore = () => clear();
+  function assign() {
+    const old = S.receivers.filter(r => r.source === 'rtl'), hears = r => S.channels.filter(c => c.receiver === r.id && c.enabled).map(c => c.name).join(', ');
+    const picks = done.map((x, k) => { const s = el('select', {}, ...old.map(r => el('option', {value: r.id, textContent: hears(r) ? 'Hears ' + hears(r) : 'Receiver with no channels yet'})), el('option', {value: '0', textContent: 'A new receiver'}), el('option', {value: '', textContent: 'Do not use it'})); s.value = old[k] ? old[k].id : '0'; return s; });
+    screen(2, 'Which one hears what?', [para('Match each dongle to its job. Go by the antenna it is connected to.'), ...done.map((x, k) => el('label', {}, x.serial, picks[k]))], {label: 'Finish', go: async () => {
+      await api('dongles/finish', {dongles: done.map((x, k) => ({serial: x.serial, receiver: picks[k].value === '' ? null : +picks[k].value}))}); finished();
+    }});
+  }
+  const finished = () => { live = false; complete = true; clearTimeout(timer); screen(3, 'All set', [para('Monitoring is running again. Each dongle keeps its job from now on, even if you move it to another port.'), ...(S.channels.length ? [para('To move a channel to a new receiver, edit it under Channels.')] : [])], {}); stop.textContent = 'Close'; };
+  stop.textContent = 'Stop'; intro(); d.showModal();
+}
+$('#label').onclick = labelDongles;
 
 // ---- keys
 const TYPES = {aes256: ['AES-256', 64], des: ['DES-OFB / DES-XL', 16], adp: ['ADP / ARC4', 10]};

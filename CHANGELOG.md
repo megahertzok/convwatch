@@ -2,6 +2,10 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.5 (2026-12-28)
+
+- New: a guide that labels your dongles. Under Settings, Receivers, it walks you through plugging them in one at a time and gives each its own serial number.
+
 ## 1.4 (2026-12-28)
 
 - New: import encryption keys from a CSV file, with a sample file to fill out. Upper and lower case both work.

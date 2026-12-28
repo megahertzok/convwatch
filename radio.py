@@ -3,13 +3,14 @@ with several is opened by cwtuner, which hands each decoder its own channel and 
 """
 import array, collections, json, os, re, secrets, select, socket, subprocess, threading, time
 
-import mmdvm, signaling
+import hardware, mmdvm, signaling
 from core import DATA, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DSD = os.environ.get("CONVWATCH_DSD", "/opt/dsd-neo/bin/dsd-neo")
 TUNER = os.environ.get("CONVWATCH_TUNER", "/opt/convwatch/bin/cwtuner")
 TONES = os.environ.get("CONVWATCH_TONES", "/opt/convwatch/bin/cwtones")
+EEPROM = os.environ.get("CONVWATCH_EEPROM", "/opt/dsd-neo/bin/rtl_eeprom")
 API_PORT, AUDIO_PORT, TUNER_PORT, MODEM_PORT = 9911, 23456, 7400, 7355  # each channel adds its slot number
 
 # ---------------------------------------------------------------- planning
@@ -668,12 +669,58 @@ apply_lock = threading.Lock()
 modem = mmdvm.Source(MODEM_PORT, on_modem, lambda text: [c.note(text) for c in list(running.values()) if c.r["source"] == "mmdvm"])
 
 
+hold_until = 0  # while someone labels dongles, nothing else may open them
+
+
+def held():
+    return time.time() < hold_until
+
+
+def hold(on):
+    """Let go of every dongle. The web page repeats this while it is open, so a closed page cannot leave monitoring off."""
+    global hold_until
+    before, hold_until = held(), time.time() + 60 if on else 0
+    if held() == before:
+        return
+    if on:
+        def watch():
+            while held():
+                time.sleep(1)
+            apply()
+        threading.Thread(target=watch, daemon=True).start()
+    apply()
+
+
+def write_serial(serial):
+    """Store a new serial number in the only dongle plugged in. The rest of its settings stay, such as the model name."""
+    if not re.fullmatch(r"[A-Za-z0-9]{3,16}", serial):
+        raise Bad("Use 3 to 16 letters and digits, such as CW01.")
+    if not held():
+        raise Bad("The setup timed out and monitoring started again. Close this window and start over.")
+    found = hardware.rtl_dongles()
+    if len(found) != 1:
+        raise Bad(f"{len(found)} dongles are plugged in. Leave only the one you are labeling.")
+    if found[0]["problem"]:
+        raise Bad(found[0]["problem"] + " Fix the driver under Hardware found first.")
+    try:
+        r = subprocess.run([EEPROM, "-d", "0", "-s", serial], input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Bad(f"The serial number tool did not finish: {e}")
+    text = r.stdout.decode("utf-8", "replace")
+    if "successfully written" not in text:
+        log("serial number:", text)
+        raise Bad("This dongle has no memory to store a serial number in." if "No EEPROM" in text else
+                  "ConvWatch could not open the dongle. Unplug it, plug it back in and try again." if "Failed to open" in text else
+                  "The dongle did not accept the new serial number. Unplug it, plug it back in and try again.")
+
+
 def apply(restart_all=False):
     """Start, stop or restart only the parts whose settings changed."""
     with apply_lock:
         with lock:
             receivers = {r["id"]: dict(r) for r in settings["receivers"]}
-            chans = [dict(c) for c in settings["channels"] if c["enabled"] and c["receiver"] in receivers]
+            chans = [dict(c) for c in settings["channels"] if c["enabled"] and c["receiver"] in receivers
+                     and not (held() and receivers[c["receiver"]]["source"] == "rtl")]
             scan = (settings["scan_hang"], settings["scan_priority"])
         want, share = {}, {}
         for r in receivers.values():

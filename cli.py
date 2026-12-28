@@ -181,7 +181,7 @@ def dongles(args):
     found = hardware.rtl_dongles()
     if args[:1] == ["serial"]:
         if len(args) != 2 or not args[1].isalnum() or not 3 <= len(args[1]) <= 16:
-            sys.exit("Use 3 to 16 letters or digits, such as: sudo convwatch dongles serial 00000002")
+            sys.exit("Use 3 to 16 letters or digits, such as: sudo convwatch dongles serial CW02")
         if len(found) != 1:
             sys.exit(f"{len(found)} dongles are plugged in. Leave only the one you want to change, then run this again.")
         run("systemctl", "stop", "convwatch")
@@ -198,7 +198,7 @@ def dongles(args):
     serials = [d["serial"] for d in found]
     if len(set(serials)) < len(serials):
         print("\nSome share a serial number, so they can swap places after a restart. To fix it, leave only one of\n"
-              "them plugged in and run: sudo convwatch dongles serial 00000002")
+              "them plugged in and run: sudo convwatch dongles serial CW02")
 
 
 def list_passkeys(args):

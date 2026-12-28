@@ -284,7 +284,7 @@ def shown_state(role):
             if r and r["source"] == "mmdvm" and c["enabled"]:
                 s["modem"], s["modem_text"] = radio.modem_state["ok"], radio.modem_state["text"]
             chans[c["id"]] = s
-        return {"channels": chans, "tuners": {k: dict(v) for k, v in radio.tuners.items()},
+        return {"paused": radio.held(), "channels": chans, "tuners": {k: dict(v) for k, v in radio.tuners.items()},
                 "alarms": [a for a in radio.alarms if a["chan"] in chans and (role.get("admin") or role["tgs"] is None or a["tgt"] in role["tgs"])]}
 
 
@@ -370,10 +370,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
             "/api/codes/new": ("admin", "code_new"), "/api/codes/cancel": ("admin", "code_cancel"),
             "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/keys/import": ("admin", "keys_import"), "/api/admin": ("admin", "admin"),
-            "/api/probe": ("admin", "probe"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
+            "/api/probe": ("admin", "probe"), "/api/dongles": ("admin", "dongles"), "/api/dongles/serial": ("admin", "dongle_serial"),
+            "/api/dongles/finish": ("admin", "dongles_finish"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
             "/api/users": ("admin", "user_save"), "/api/users/remove": ("admin", "user_remove"), "/api/users/signout": ("admin", "user_signout"),
             "/api/roles": ("admin", "role_save"), "/api/roles/remove": ("admin", "role_remove")}
-    LOCAL_ONLY = {"/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
+    LOCAL_ONLY = {"/api/dongles", "/api/dongles/serial", "/api/dongles/finish", "/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
                   "/api/users", "/api/users/remove", "/api/roles", "/api/roles/remove"}
 
     def allowed(self, need):
@@ -958,6 +959,50 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin(self, b):
         ask_admin(b.get("action"))
+        self.reply({"ok": True})
+
+    def dongles(self, b):
+        """Labeling dongles: pause or resume, and say what is plugged in right now."""
+        radio.hold(bool(b.get("on")))
+        self.reply({"rtl": hardware.rtl_dongles()})
+
+    def dongle_serial(self, b):
+        radio.write_serial(str(b.get("serial", "")).strip())
+        self.reply({"ok": True})
+
+    def dongles_finish(self, b):
+        """Point receivers at the labeled dongles: [{"serial": str, "receiver": id, 0 for a new one, or null for none}]."""
+        plugged = [d["serial"] for d in hardware.rtl_dongles()]
+        with lock:
+            rs, uses = [dict(r) for r in settings["receivers"]], {}
+            for x in b.get("dongles") or []:
+                serial, rid = str(x.get("serial")), x.get("receiver")
+                if plugged.count(serial) != 1:
+                    raise Bad(f"{serial} is not plugged in, or two dongles have that serial number.")
+                if rid is None:
+                    continue
+                if rid in uses:
+                    raise Bad("Two dongles are set to the same receiver.")
+                if rid == 0:
+                    if len(rs) >= core.MAX_RECEIVERS:
+                        raise Bad(f"{core.MAX_RECEIVERS} receivers is the most ConvWatch handles.")
+                    rid = max([r["id"] for r in rs], default=0) + 1
+                    rs.append(clean_receiver({"id": rid, "device": serial}))
+                uses[rid] = serial
+            if not uses:
+                raise Bad("Choose a receiver for at least one dongle.")
+            keep = []
+            for r in rs:
+                if r["source"] == "rtl" and r["id"] not in uses:
+                    names_ = [c["name"] for c in settings["channels"] if c["receiver"] == r["id"]]
+                    if names_:
+                        raise Bad(f"The receiver for {', '.join(names_)} still needs a dongle.")
+                    continue  # an unused receiver that points at an old number would only cause confusion
+                keep.append(clean_receiver({**r, "device": uses.get(r["id"], r["device"])}))
+            mark = radio.check(settings["channels"], keep, True)
+            store_settings({**settings, "receivers": keep, "scan_ok": mark})
+        radio.hold(False)
+        radio.apply()
         self.reply({"ok": True})
 
     def probe(self, _):

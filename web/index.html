@@ -119,6 +119,9 @@
       <section data-cat="receivers" data-title="Receivers" data-icon="usb" data-admin hidden>
         <div class="card"><div class="head"><h2>Receivers</h2><button type="button" class="primary" id="addrecv">Add receiver</button></div>
           <div id="recvlist" class="items"></div><p class="hint">Each RTL-SDR hears about 1.9 MHz of spectrum at a time. A second dongle is the way to hear channels that are farther apart without missing anything.</p></div>
+        <div class="card" data-local><div class="head"><h2>Using more than one dongle?</h2><button type="button" class="primary" id="label">Label my dongles</button></div>
+          <p>New dongles usually all have the same serial number, 00000001, so nothing can tell them apart and they can swap places after a restart. The labeling guide gives each one its own. It takes about two minutes, and monitoring pauses while you do it.</p>
+          <ul class="tips"><li>You need the dongles, a way to plug them in one at a time, and a label maker or a marker.</li><li>Two dongles rarely fit side by side in a Raspberry Pi. Use a USB hub with its own power supply.</li><li>Each dongle needs its own antenna, or a splitter made for receiving.</li></ul></div>
         <div class="card" data-local><div class="head"><h2>Hardware found</h2><button type="button" id="scan">Scan for hardware</button></div>
           <div id="found" class="found" aria-live="polite"></div><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
       </section>
@@ -238,6 +241,8 @@
     <p class="hint">One P25 channel only. ConvWatch never keys the transmitter. Level and invert matter only for boards wired to a separate radio.</p></div>
     <p class="err" role="alert"></p>
     <div class="row"><button class="primary">Save</button><button type="button" class="cancel">Cancel</button><button type="button" class="remove">Remove</button></div></form></dialog>
+  <dialog id="label-dialog" class="big"><form><ol class="trail"></ol><h2></h2><div class="body"></div><p class="err" role="alert"></p>
+    <div class="row"><button class="primary" type="submit">Next</button><button type="button" class="other" hidden></button><button type="button" class="cancel">Stop</button></div></form></dialog>
   <dialog id="user-dialog"><form autocomplete="off"><h2></h2>
     <label>Username <input name="name" maxlength="40" autocapitalize="none" spellcheck="false" required></label>
     <label>Role <select name="role"></select></label>

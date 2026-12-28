@@ -51,7 +51,7 @@ Good to know:
 - With two or more dongles, use a hub that has its own power supply. An extension cable did not work for me: the Pi never
   saw the second dongle.
 - Each dongle needs an antenna. Two dongles means a second antenna, mount and adapter, or a splitter made for receiving.
-- Two dongles usually ship with the same serial number. Run `sudo convwatch dongles` for how to tell them apart.
+- Two dongles usually ship with the same serial number. See [Labeling two or more dongles](#labeling-two-or-more-dongles).
 
 ## Install
 
@@ -93,6 +93,29 @@ A virtual machine works only if you pass the USB receiver through to it.
 | Channel types | P25, DMR, analog FM | P25 only |
 
 An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never sends the board anything to transmit.
+
+## Labeling two or more dongles
+
+New dongles usually all have the same serial number, `00000001`. Nothing can tell them apart, and they can swap places after
+a restart. Give each one its own number and write it on the outside.
+
+You need the dongles, a powered USB hub, and a label maker or a marker.
+
+**The easy way:** open **Settings > Receivers** and select **Label my dongles**. It tells you when to plug in and unplug each
+one, writes the number, and asks which dongle hears which channels. This works only on your own network. Monitoring pauses
+while you do it and starts again by itself if you close the page.
+
+**On the command line:**
+
+1. Unplug every dongle, then plug in only the first one.
+2. Run `sudo convwatch dongles serial CW01` and answer `y`.
+3. Write CW01 on the dongle, then unplug it.
+4. Repeat for the next one with `CW02`, and so on.
+5. Plug them all in and run `sudo convwatch dongles`. Each should show its own serial number.
+6. Under **Settings > Receivers**, enter the matching serial number for each receiver.
+
+If a dongle is missing from the list, try another port, and check its switch if your hub has one. Running `lsusb` should show
+one `0bda:2838` line per dongle. If it does not, the problem is the port, the cable or the power, not ConvWatch.
 
 ## Several channels, and scanning
 
