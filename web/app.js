@@ -41,6 +41,7 @@ function drawChannel() {
     box.classList.add(cs.some(c => c.emergency) ? 'emerg' : cs.some(c => c.have_key) ? 'on' : 'nokey');
   } else if (state.decoder === 'setup') rows = [{main: 'Not set up yet', sub: state.message}];
   else if (state.decoder === 'starting') rows = [{main: 'Starting decoder', sub: ''}];
+  else if (state.decoder === 'offline' && watchTask.busy) rows = [{main: 'Restarting ConvWatch', sub: 'Part of the system task you started. This page reconnects by itself.'}];
   else if (state.decoder === 'offline') bad('Lost contact with the Pi', 'Reconnecting.');
   else if (state.decoder !== 'running') bad('Decoder stopped', state.message);
   else if (S.source === 'mmdvm' && !state.modem) state.modem === false ? bad('Modem problem', state.modem_text) : rows = [{main: 'Starting modem', sub: ''}];
@@ -203,7 +204,7 @@ const TASKS = {update: 'Updating ConvWatch', 'rtl-driver': 'Repairing the RTL-SD
 function drawAdmin(a) {
   $('#ver').textContent = `Version ${a.version || 'unknown'}.` + (a.checked ? ` Last checked ${when(a.checked)}.` : '');
   const busy = a.requested || (a.state === 'running' && a.action), box = $('#task'), failed = a.state === 'failed';
-  box.hidden = !busy && !failed && !a.reboot;
+  watchTask.busy = !!busy; box.hidden = !busy && !failed && !a.reboot;
   $('#task-title').textContent = busy ? TASKS[a.requested || a.action] || 'Working' : failed ? 'Last system task failed' : 'Restart needed';
   $('#task-text').textContent = busy ? 'You can leave this page. The work continues on the Pi.' : failed ? a.message : 'The Pi must restart to finish.';
   box.querySelector('button')?.remove();

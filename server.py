@@ -582,8 +582,10 @@ def cleanup_loop():
 
 
 # ---------------------------------------------------------------- login
-sessions, failures = {}, []  # token -> (expiry, password stamp or passkey id, public?)
-SESSION = 30 * 86400
+SESSION, failures = 30 * 86400, []
+# hash of token -> [expiry, password stamp or passkey id, public?]. Kept on disk so a restart signs nobody out.
+sessions = read_json(P("sessions.json"), {})
+token_hash = lambda token: hashlib.sha256(token.encode()).hexdigest()
 pk = passkeys.Store(DATA, write_private)
 
 
@@ -596,17 +598,19 @@ def password_stamp():
 
 def session_ok(token, public):
     """A session dies with the password or passkey that made it, and never crosses listeners."""
-    expiry, proof, was_public = sessions.get(token, (0, None, None))
+    expiry, proof, was_public = sessions.get(token_hash(token), (0, None, None))
     if expiry < time.time() or was_public != public:
         return False
     return any(p["id"] == proof for p in pk.all()) if public else proof == password_stamp()
 
 
 def new_session(proof, public):
-    for t in [t for t, x in list(sessions.items()) if x[0] < time.time()]:
-        sessions.pop(t, None)
     token = secrets.token_urlsafe(32)
-    sessions[token] = (time.time() + SESSION, proof, public)
+    with lock:
+        for t in [t for t, x in sessions.items() if x[0] < time.time()]:
+            del sessions[t]
+        sessions[token_hash(token)] = [time.time() + SESSION, proof, public]
+        write_private(P("sessions.json"), json.dumps(sessions))
     return ("Set-Cookie", f"convwatch={token}; Path=/; Max-Age={SESSION}; Secure; HttpOnly; SameSite=Strict")
 
 
@@ -973,7 +977,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"ok": True})
 
     def logout(self, _):
-        sessions.pop(self.token(), None)
+        with lock:
+            sessions.pop(token_hash(self.token()), None)
+            write_private(P("sessions.json"), json.dumps(sessions))
         self.reply({"ok": True})
 
     def password(self, b):

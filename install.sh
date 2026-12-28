@@ -25,8 +25,7 @@ try: d = json.load(open(p))
 except (OSError, ValueError): d = {}
 d.update(state=state, action=action, message=message, time=int(time.time()))
 if action in ("update", "install") and state == "done": d["checked"] = d["time"]
-if action == "serial-setup" and state == "done": d["reboot"] = True
-if action == "booted": d.pop("reboot", None)
+d["reboot"] = os.path.exists("/run/convwatch-reboot")  # /run empties itself at every boot
 try: d["version"] = open(os.path.join(conf, "version")).read().strip()
 except OSError: pass
 on = subprocess.run(["systemctl", "is-enabled", "-q", "convwatch-tunnel"], stderr=subprocess.DEVNULL).returncode == 0
@@ -66,12 +65,35 @@ rtl_driver() { # [force]
   fi
   mkdir -p /etc/modprobe.d /etc/udev/rules.d
   # Linux claims these dongles as TV tuners unless its driver is blocked.
-  printf 'blacklist %s\n' dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830 > /etc/modprobe.d/convwatch-rtl.conf
+  { printf 'blacklist %s\n' dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830
+    echo 'install dvb_usb_rtl28xxu /bin/false'; } > /etc/modprobe.d/convwatch-rtl.conf
   for id in 2832 2838; do
     echo "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0bda\", ATTR{idProduct}==\"$id\", MODE=\"0660\", GROUP=\"plugdev\""
   done > /etc/udev/rules.d/60-convwatch.rules
-  modprobe -r dvb_usb_rtl28xxu 2>/dev/null || true
-  udevadm control --reload 2>/dev/null && udevadm trigger --subsystem-match=usb 2>/dev/null || true
+  udevadm control --reload 2>/dev/null || true
+  release_dongle
+  udevadm trigger --subsystem-match=usb 2>/dev/null || true
+}
+
+TV=${CONVWATCH_TV_DRIVER:-/sys/bus/usb/drivers/dvb_usb_rtl28xxu}
+tv_holds() { compgen -G "$TV/*:*" >/dev/null; }
+
+release_dongle() { # Blocking the TV driver only helps at the next boot. This takes the dongle back from it now.
+  [ -d "$TV" ] || return 0
+  local i why
+  for i in "$TV"/*:*; do
+    [ -e "$i" ] || continue
+    echo "Taking USB device ${i##*/} back from the TV driver"
+    echo "${i##*/}" > "$TV/unbind" || true
+  done
+  sleep "${CONVWATCH_SETTLE:-1}"
+  if why=$(modprobe -r dvb_usb_rtl28xxu 2>&1); then
+    echo "TV driver unloaded."
+  else
+    echo "The TV driver is still loaded: ${why:-no reason given}"
+    touch /run/convwatch-reboot
+  fi
+  if tv_holds; then echo "The TV driver still holds the dongle. Restart the Pi to finish."; touch /run/convwatch-reboot; fi
 }
 
 decoder() {
@@ -233,6 +255,7 @@ serial_setup() {
   local cfg=/boot/firmware/config.txt; [ -f $cfg ] || cfg=/boot/config.txt
   grep -q '^dtoverlay=disable-bt' $cfg || printf '\n[all]\ndtoverlay=disable-bt\n' >> $cfg
   systemctl disable -q hciuart 2>/dev/null || true
+  touch /run/convwatch-reboot
   echo "Serial port set up. The Pi must restart to finish."
 }
 
@@ -297,7 +320,9 @@ case "${1:-install}" in
   booted) status done booted "" ;;
   update|rtl-driver|serial-setup|tunnel-on|tunnel-off) task "$1" "do-$1" ;;
   do-update) update ;;
-  do-rtl-driver) packages; systemctl stop convwatch || true; rtl_driver force; decoder; systemctl start convwatch ;;
+  do-rtl-driver)
+    if tv_holds && [ -f $DSD/.rtl-ref ]; then rtl_driver; systemctl restart convwatch; exit 0; fi # nothing to rebuild
+    packages; systemctl stop convwatch || true; rtl_driver force; decoder; systemctl start convwatch ;;
   do-serial-setup) serial_setup ;;
   do-tunnel-on) tunnel_on ;;
   do-tunnel-off) tunnel_off ;;
