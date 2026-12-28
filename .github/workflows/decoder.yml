@@ -1,0 +1,78 @@
+# Compiles the decoder and ConvWatch's own small programs, so a Raspberry Pi downloads them instead of compiling for
+# half an hour. The files go on a release named after the exact source they came from. An installer only accepts a file
+# whose checksum is in decoder/prebuilt.json, so a new build does nothing until its checksums are committed.
+name: Decoder
+on:
+  push:
+    paths: [".github/workflows/decoder.yml", "decoder/signaling.patch", "native/**", "install.sh"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: decoder-${{ github.ref }}
+jobs:
+  check: # The build is skipped when this exact source was compiled before.
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+      exists: ${{ steps.ref.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$(sudo bash install.sh bundle-ref)
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if gh release view "decoder-$ref" >/dev/null 2>&1; then echo "exists=yes" >> "$GITHUB_OUTPUT"; fi
+  build:
+    needs: check
+    if: needs.check.outputs.exists != 'yes'
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: debian:12 # The oldest system supported, because a program compiled on it also runs on newer ones.
+    steps:
+      - run: apt-get update -q && apt-get install -y -q git ca-certificates
+      - uses: actions/checkout@v4
+      - run: bash install.sh bundle out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: out
+  try: # Installs the files the way a user's computer does, on systems other than the one that compiled them.
+    needs: build
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "fedora:latest", "quay.io/centos/centos:stream10"]
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - run: if command -v dnf; then dnf install -y -q git tar xz; else apt-get update -q && apt-get install -y -q git ca-certificates xz-utils; fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: out
+      - run: bash install.sh bundle-try out
+  release:
+    needs: [check, try]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.check.outputs.ref }}
+        run: |
+          mkdir out
+          cp in/*/convwatch-decoder-*.tar.xz out/
+          sudo bash install.sh prebuilt-json out "https://github.com/$GITHUB_REPOSITORY/releases/download/decoder-$REF" > prebuilt.json
+          mv prebuilt.json out/
+          (cd out && sha256sum *.tar.xz > SHA256SUMS && cat SHA256SUMS)
+          gh release create "decoder-$REF" out/* --target "$GITHUB_SHA" --latest=false --title "Decoder $REF" \
+            --notes "Compiled by GitHub from commit $GITHUB_SHA for the ConvWatch installer, which downloads it by itself. DSD-neo is GPL-3.0: convwatch-decoder-source.tar.xz is the complete matching source, with ConvWatch's patch applied."
