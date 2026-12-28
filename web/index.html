@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<title>ConvWatch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111a20'/%3E%3Cpath d='M3 11V8M6.3 11V5M9.7 11V3M13 11V7' stroke='%2342d392' stroke-width='1.8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M8 9h8v12H8zM10.5 9V3M11 13h2M11 17h2"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 15c2 .7 3.2 2.4 3.5 5"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></symbol><symbol id="i-ear" viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0 1 16 0v1M4 13h3v6H5.5A1.5 1.5 0 0 1 4 17.5zM20 13h-3v6h1.5a1.5 1.5 0 0 0 1.5-1.5z"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><path d="M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12l8-8M16 7l3 3"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 20h14"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 3h6v5H9zM7 8h10v7a5 5 0 0 1-10 0zM12 20v2"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol><symbol id="i-disk" viewBox="0 0 24 24"><path d="M4 6c0-3.3 16-3.3 16 0v12c0 3.3-16 3.3-16 0zM4 6c0 3.3 16 3.3 16 0M4 12c0 3.3 16 3.3 16 0"/></symbol></svg>
+<form id="login" class="login" hidden>
+  <h1>ConvWatch</h1>
+  <input type="text" name="username" value="convwatch" autocomplete="username" hidden>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <p class="err" role="alert"></p>
+  <button class="primary">Sign in</button>
+</form>
+<div id="passkey" class="login" hidden>
+  <h1>ConvWatch</h1>
+  <label id="pk-label" hidden>Name for this passkey <input id="pk-name" maxlength="40" placeholder="My phone"></label>
+  <p class="err" role="alert"></p>
+  <button class="primary" id="pk-go"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg><span></span></button>
+</div>
+<div id="app" hidden>
+  <header>
+    <strong class="brand">ConvWatch</strong>
+    <nav aria-label="Pages">
+      <a href="#calls"><svg class="i" aria-hidden="true"><use href="#i-activity"/></svg><span>Calls</span></a><a href="#radios"><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg><span>Radios</span></a><a href="#talkgroups"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Talkgroups</span></a><a href="#settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span></a>
+    </nav>
+    <button id="logout">Sign out</button><button id="listen" aria-pressed="false"><span class="swap"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></span><span class="txt">Listen live</span></button>
+  </header>
+  <main>
+    <section id="channel" class="channel" aria-live="polite">
+      <div class="who"><span id="chan-name"></span><b id="chan-main"></b><span id="chan-sub"></span></div>
+      <dl class="meters">
+        <div><dt>SNR</dt><dd id="m-snr"></dd></div>
+        <div><dt>Voice errors</dt><dd id="m-err"></dd></div>
+        <div><dt>Freq. offset</dt><dd id="m-cfo"></dd></div>
+      </dl>
+    </section>
+    <section id="p-calls">
+      <div class="stats" id="stats"></div>
+      <form class="filters" id="filters">
+        <label>Radio <input name="radio" placeholder="ID or name" autocomplete="off"></label>
+        <label>Talkgroup <input name="tg" inputmode="numeric" placeholder="ID" autocomplete="off"></label>
+        <label>Type <select name="type">
+          <option value="">All calls</option><option value="audio">Has recording</option><option value="emergency">Emergency</option>
+          <option value="encrypted">Encrypted</option><option value="clear">Clear</option><option value="nokey">Encrypted, not decoded</option>
+          <option value="group">Group</option><option value="private">Private</option><option value="data">Data and signaling</option>
+        </select></label>
+        <a id="export" class="btn" href="api/calls.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export CSV</a>
+      </form>
+      <div class="scroll"><table class="calls"><thead><tr><th>Time</th><th>Radio</th><th>To</th><th>Type</th><th>Length</th><th>Recording</th></tr></thead><tbody id="calls"></tbody></table></div>
+      <p id="calls-empty" class="empty" hidden></p>
+      <button id="more" hidden>Show older calls</button>
+    </section>
+    <section id="p-radios" hidden>
+      <form class="card addname" data-type="radio"><label>Radio ID <input name="id" inputmode="numeric" placeholder="4001" required autocomplete="off"></label>
+        <label>Name <input name="name" maxlength="60" placeholder="Engine 1" required autocomplete="off"></label><button class="primary">Save name</button>
+        <div class="io"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" accept=".csv,.txt,text/csv"></label><a class="btn" href="api/names.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export names</a></div>
+        <p class="hint">Names replace the radio ID everywhere in ConvWatch. To import many, use a file with one ID,name pair per line.</p><p class="err" role="alert"></p></form>
+      
+      <div class="scroll"><table><thead><tr><th>Radio ID</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th><th>First heard</th></tr></thead><tbody id="radios"></tbody></table></div>
+      <p id="radios-empty" class="empty" hidden>No radio IDs heard or named yet.</p>
+    </section>
+    <section id="p-talkgroups" hidden>
+      <form class="card addname" data-type="tg"><label>Talkgroup ID <input name="id" inputmode="numeric" placeholder="100" required autocomplete="off"></label>
+        <label>Name <input name="name" maxlength="60" placeholder="Dispatch" required autocomplete="off"></label><button class="primary">Save name</button>
+        <div class="io"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" accept=".csv,.txt,text/csv"></label><a class="btn" href="api/names.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export names</a></div>
+        <p class="hint">Names replace the talkgroup ID everywhere in ConvWatch. To import many, use a file with one ID,name pair per line.</p><p class="err" role="alert"></p></form>
+      <div class="scroll"><table><thead><tr><th>Talkgroup</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th></tr></thead><tbody id="talkgroups"></tbody></table></div>
+      <p id="talkgroups-empty" class="empty" hidden>No talkgroups heard or named yet.</p>
+    </section>
+    <section id="p-settings" class="settings" hidden>
+      <form id="f-radio" class="wide"><h2><svg class="i" aria-hidden="true"><use href="#i-usb"/></svg>Receiver</h2>
+        <div id="found" class="found" aria-live="polite"></div>
+        <div class="row"><button type="button" id="scan">Scan for hardware</button><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
+        <div class="grid">
+        <label>Receiver type <select name="source"><option value="rtl">RTL-SDR dongle</option><option value="mmdvm">MMDVM board or hat</option></select></label>
+        <label>Channel name <input name="name" maxlength="60"></label>
+        <label>Repeater output (MHz) <input name="frequency_mhz" inputmode="decimal" placeholder="453.1250"></label>
+        <label>NAC, hex <input name="nac" maxlength="5" placeholder="Any"></label>
+        </div>
+        <div class="grid" data-source="rtl">
+        <label>Dongle number or serial <input name="device"></label>
+        <label>Gain, dB (0 is automatic) <input name="gain" type="number" min="0" max="49"></label>
+        <label>Modulation <select name="modulation"><option value="c4fm">C4FM (normal repeater)</option><option value="cqpsk">CQPSK / LSM (simulcast)</option><option value="auto">Automatic</option></select></label>
+        <label>PPM correction <input name="ppm" type="number" min="-200" max="200"></label>
+        <label class="check"><input name="auto_ppm" type="checkbox"> Correct frequency drift automatically</label>
+        <label class="check"><input name="bias_tee" type="checkbox"> Send antenna power (bias tee)</label>
+        <p class="hint">Only turn on antenna power for an amplifier that needs it. It puts 4.5 V on the antenna jack.</p>
+        </div>
+        <div class="grid" data-source="mmdvm" hidden>
+        <label>Serial port <input name="modem_port" list="ports" placeholder="/dev/ttyACM0"><datalist id="ports"></datalist></label>
+        <label>Speed <select name="modem_baud"><option>115200</option><option>230400</option><option>460800</option></select></label>
+        <label>Receive offset (Hz) <input name="modem_offset" type="number" min="-10000" max="10000"></label>
+        <label>Receive level (%) <input name="modem_level" type="number" min="1" max="100"></label>
+        <label class="check"><input name="modem_invert" type="checkbox"> Invert receive audio</label>
+        <p class="hint">ConvWatch only receives with an MMDVM board. It never keys the transmitter. Level and invert matter only for boards wired to a separate radio.</p>
+        </div>
+        <p class="err" role="alert"></p>
+        <div class="row"><button class="primary">Save and restart decoder</button></div>
+      </form>
+      <div class="card wide" id="task" hidden><h2 id="task-title"></h2><p id="task-text"></p><pre id="task-log" tabindex="0"></pre></div>
+      <form id="f-key" data-local autocomplete="off"><h2><svg class="i" aria-hidden="true"><use href="#i-key"/></svg>AES-256 keys</h2>
+        <ul id="keys" class="keys"></ul>
+        <div class="pair"><label>Key ID <input name="kid" required autocomplete="off"></label>
+        <label>Format <select name="base"><option value="hex">Hex</option><option value="dec">Decimal</option></select></label></div>
+        <label>Label <input name="label" maxlength="60" autocomplete="off" placeholder="Optional"></label>
+        <label>Key, 64 hex digits <input name="key" type="password" required autocomplete="new-password" spellcheck="false"></label>
+        <label class="check"><input type="checkbox" id="showkey"> Show while typing</label>
+        <p class="hint">Use the KID, not the CKR or slot number. A saved key is never shown again. It is stored unencrypted on the Pi's SD card.</p>
+        <p class="err" role="alert"></p><button class="primary">Add key</button>
+      </form>
+      <form id="f-store"><h2><svg class="i" aria-hidden="true"><use href="#i-disk"/></svg>Storage</h2>
+        <div class="meter"><i id="used"></i></div>
+        <label>Keep audio for (days, 0 is forever) <input name="audio_days" type="number" min="0" max="3650"></label>
+        <label>Or until the folder reaches (GB) <input name="max_gb" type="number" min="0.1" step="0.1"></label>
+        <label>Keep the call log for (days, 0 is forever) <input name="log_days" type="number" min="0" max="3650"></label>
+        <p class="hint" id="usage"></p>
+        <p class="err" role="alert"></p><button class="primary">Save storage limits</button>
+      </form>
+      <form id="f-public" class="wide" data-local><h2><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Public access</h2>
+        <p id="pub-state"></p>
+        <details><summary>Set up a Cloudflare tunnel</summary>
+        <ol><li>You need a domain on Cloudflare. In its dashboard, open Networking, then Tunnels, and create a tunnel.</li>
+        <li>Copy the install command it shows. Paste it below instead of running it.</li>
+        <li>Turn the tunnel on here. In Cloudflare, open the tunnel's Routes tab and add a published application. Set the Service URL to <code>http://localhost:8090</code>.</li>
+        <li>Add a passkey below and open its link on the device you want to sign in with.</li></ol></details>
+        <div class="grid"><label>Public address <input name="public_host" placeholder="p25.example.com" autocomplete="off" autocapitalize="none"></label>
+        <label>Tunnel token or install command <input name="token" type="password" autocomplete="off"></label></div>
+        <p class="hint">The public address accepts passkeys only, never the password. AES keys and system tasks stay on your own network. Cloudflare decrypts traffic in transit, so it could technically hear audio you play this way.</p>
+        <p class="err" role="alert"></p>
+        <div class="row"><button class="primary">Turn on tunnel</button><button type="button" id="tunnel-off">Turn off</button><button type="button" id="addpass">Add a passkey</button></div>
+        <div id="enroll" hidden><label>Open this link on that device within 15 minutes. It works once. <input id="enroll-link" readonly></label><button type="button" id="copylink">Copy link</button></div>
+        <ul id="passkeys" class="keys"></ul>
+      </form>
+      <form id="f-update" data-local><h2>Updates</h2>
+        <p id="ver"></p>
+        <label class="check"><input name="auto_update" type="checkbox"> Update from GitHub every night</label>
+        <p class="err" role="alert"></p><button>Update now</button>
+      </form>
+      <form id="f-pass" data-local><h2>Password</h2>
+        <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>
+        <p class="err" role="alert"></p><button>Change password</button>
+      </form>
+      <div class="card wide"><h2>Decoder log</h2><div class="row">
+        <button type="button" id="showlog">Load log</button> <button type="button" id="restart">Restart decoder</button></div>
+        <pre id="log" tabindex="0" hidden></pre>
+      </div>
+    </section>
+  </main>
+  <div id="player" class="player" hidden><span id="playing"></span><audio id="audio" controls></audio><button id="closeplayer" aria-label="Close player"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="toast" role="status"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

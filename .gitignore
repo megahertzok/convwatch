@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.pem
+*.db*
+*.wav
+keys.json
+keys.csv
+settings.json
+passkeys.json

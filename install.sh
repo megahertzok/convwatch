@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# ConvWatch installer and root helper.
+#   sudo ./install.sh              install, or repair an existing install
+#   sudo ./install.sh <task>       update | nightly | rtl-driver | serial-setup | tunnel-on | tunnel-off | reboot
+# The web service has no root rights. It asks for one of these fixed tasks by writing its name to
+# /var/lib/convwatch/admin.request, which systemd passes to "install.sh requested".
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+HOME_DIR=/opt/convwatch SRC=$HOME_DIR/repo DATA=/var/lib/convwatch ADMIN=/var/lib/convwatch-admin CONF=/etc/convwatch
+DSD=/opt/dsd-neo BUILD=/var/cache/convwatch-build
+DSD_URL=https://github.com/arancormonk/dsd-neo DSD_REF=13b014fbd62c0a6e4a2d26e888c085f89e3a7bea
+RTL_URL=https://github.com/osmocom/rtl-sdr RTL_REF=797f8143266d983c56d8f35d2d442527529dd8a5 # v2.0.3
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "Run this with sudo."
+
+status() { # state action message
+  python3 - "$ADMIN" "$CONF" "$@" <<'PY'
+import json, os, subprocess, sys, time
+folder, conf, state, action, message = sys.argv[1:6]
+p = os.path.join(folder, "status.json")
+try: d = json.load(open(p))
+except (OSError, ValueError): d = {}
+d.update(state=state, action=action, message=message, time=int(time.time()))
+if action in ("update", "install") and state == "done": d["checked"] = d["time"]
+if action == "serial-setup" and state == "done": d["reboot"] = True
+if action == "booted": d.pop("reboot", None)
+try: d["version"] = open(os.path.join(conf, "version")).read().strip()
+except OSError: pass
+on = subprocess.run(["systemctl", "is-enabled", "-q", "convwatch-tunnel"], stderr=subprocess.DEVNULL).returncode == 0
+up = subprocess.run(["systemctl", "is-active", "-q", "convwatch-tunnel"]).returncode == 0
+d["tunnel"] = "on" if on and up else "down" if on else "off"
+open(p + ".tmp", "w").write(json.dumps(d)); os.chmod(p + ".tmp", 0o644); os.replace(p + ".tmp", p)
+PY
+}
+
+packages() {
+  say "Installing system packages"
+  apt-get update -q
+  apt-get install -y -q git ca-certificates curl openssl python3 python3-cryptography build-essential cmake pkg-config \
+    libusb-1.0-0-dev usbutils
+}
+
+fetch() { # url ref dir
+  mkdir -p "$3" && git -C "$3" init -q
+  git -C "$3" fetch -q --depth 1 "$1" "$2" && git -C "$3" checkout -q -f FETCH_HEAD
+}
+
+jobs() { # Compiling needs about 1 GB of memory per job; a small Pi runs out with one job per core.
+  local mb cores
+  mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo) cores=$(nproc)
+  local n=$((mb / 900)); [ "$n" -lt 1 ] && n=1; [ "$n" -gt "$cores" ] && n=$cores; echo "$n"
+}
+
+rtl_driver() { # [force]
+  if [ "${1:-}" = force ] || [ "$(cat $DSD/.rtl-ref 2>/dev/null)" != 2.0.3 ]; then
+    say "Building the RTL-SDR driver"
+    rm -rf $BUILD/rtl-sdr && fetch $RTL_URL $RTL_REF $BUILD/rtl-sdr
+    cmake -S $BUILD/rtl-sdr -B $BUILD/rtl-sdr/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DSD \
+      -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH=$DSD/lib -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DDETACH_KERNEL_DRIVER=ON >/dev/null
+    cmake --build $BUILD/rtl-sdr/build -j "$(jobs)" >/dev/null
+    cmake --install $BUILD/rtl-sdr/build >/dev/null
+    echo 2.0.3 > $DSD/.rtl-ref
+  fi
+  mkdir -p /etc/modprobe.d /etc/udev/rules.d
+  # Linux claims these dongles as TV tuners unless its driver is blocked.
+  printf 'blacklist %s\n' dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830 > /etc/modprobe.d/convwatch-rtl.conf
+  for id in 2832 2838; do
+    echo "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0bda\", ATTR{idProduct}==\"$id\", MODE=\"0660\", GROUP=\"plugdev\""
+  done > /etc/udev/rules.d/60-convwatch.rules
+  modprobe -r dvb_usb_rtl28xxu 2>/dev/null || true
+  udevadm control --reload 2>/dev/null && udevadm trigger --subsystem-match=usb 2>/dev/null || true
+}
+
+decoder() {
+  [ "$(cat $DSD/.ref 2>/dev/null)" = "$DSD_REF/$(cat $DSD/.rtl-ref)" ] && return 0
+  say "Building the DSD-neo decoder (this is the slow part)"
+  rm -rf $BUILD/dsd-neo && fetch $DSD_URL $DSD_REF $BUILD/dsd-neo
+  (cd $BUILD/dsd-neo && DSD_NEO_BUILD_JOBS=$(jobs) PKG_CONFIG_PATH=$DSD/lib/pkgconfig \
+    tools/install_linux.sh --yes --prefix $DSD --deps-prefix $DSD --codec2 off)
+  $DSD/bin/dsd-neo -h >/dev/null || die "The decoder was built but does not run."
+  echo "$DSD_REF/$(cat $DSD/.rtl-ref)" > $DSD/.ref
+  rm -rf $BUILD
+}
+
+service() {
+  say "Setting up the service"
+  getent group plugdev >/dev/null || groupadd -r plugdev
+  id convwatch >/dev/null 2>&1 || useradd -r -d $DATA -s /usr/sbin/nologin convwatch
+  usermod -aG plugdev,dialout convwatch
+  install -d -m 700 -o convwatch -g convwatch $DATA
+  chown -R convwatch:convwatch $DATA
+  install -d -m 755 $ADMIN $CONF
+  git -C $SRC log -1 --date=short --format='%cd (%h)' > $CONF/version
+  chmod 644 $CONF/version
+  if [ ! -s $CONF/key.pem ] || [ ! -s $CONF/cert.pem ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=$(hostname)" \
+      -addext "subjectAltName=DNS:$(hostname),DNS:$(hostname).local" -keyout $CONF/key.pem -out $CONF/cert.pem 2>/dev/null
+  fi
+  chown root:convwatch $CONF/key.pem && chmod 640 $CONF/key.pem && chmod 644 $CONF/cert.pem
+  cat > /etc/systemd/system/convwatch.service <<U
+[Unit]
+Description=ConvWatch P25 monitor
+After=network.target
+StartLimitIntervalSec=0
+[Service]
+User=convwatch
+ExecStart=/usr/bin/python3 -B $SRC/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$DATA
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+[Install]
+WantedBy=multi-user.target
+U
+  cat > /etc/systemd/system/convwatch-admin.path <<U
+[Unit]
+Description=ConvWatch system task requests
+[Path]
+PathExists=$DATA/admin.request
+[Install]
+WantedBy=multi-user.target
+U
+  cat > /etc/systemd/system/convwatch-admin.service <<U
+[Unit]
+Description=ConvWatch system task
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/bin/bash $SRC/install.sh requested
+U
+  cat > /etc/systemd/system/convwatch-nightly.service <<U
+[Unit]
+Description=ConvWatch nightly update
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/bin/bash $SRC/install.sh nightly
+U
+  cat > /etc/systemd/system/convwatch-nightly.timer <<U
+[Unit]
+Description=ConvWatch nightly update
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=45m
+[Install]
+WantedBy=timers.target
+U
+  cat > /etc/systemd/system/convwatch-booted.service <<U
+[Unit]
+Description=ConvWatch note that the Pi restarted
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $SRC/install.sh booted
+[Install]
+WantedBy=multi-user.target
+U
+  cat > /etc/systemd/system/convwatch-tunnel.service <<U
+[Unit]
+Description=ConvWatch Cloudflare tunnel
+After=network-online.target convwatch.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+Type=notify
+DynamicUser=yes
+LoadCredential=token:$CONF/tunnel.token
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token
+TimeoutStartSec=60
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+U
+  printf '#!/bin/sh\nexec /usr/bin/python3 -B %s/cli.py "$@"\n' $SRC > /usr/local/bin/convwatch
+  chmod 755 /usr/local/bin/convwatch
+  systemctl daemon-reload
+  systemctl enable -q convwatch convwatch-admin.path convwatch-nightly.timer convwatch-booted
+}
+
+set_password() {
+  [ -s $DATA/password ] && return 0
+  local a b
+  if [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
+    while :; do
+      read -rsp $'\nChoose a ConvWatch password (8 or more characters): ' a < /dev/tty
+      read -rsp $'\nType it again: ' b < /dev/tty; echo
+      [ "$a" = "$b" ] || { echo "Those did not match."; continue; }
+      printf '%s\n' "$a" | runuser -u convwatch -- python3 -B $SRC/server.py set-password && break
+    done
+  else
+    echo "No password is set yet. Run: sudo convwatch password"
+  fi
+}
+
+copy_source() { # The running copy is its own clone, owned by root, so updates never depend on your folder.
+  [ "$HERE" = $SRC ] && return 0
+  git -C "$HERE" rev-parse -q --verify HEAD >/dev/null 2>&1 || die "Run this from a git clone of ConvWatch."
+  local url; url=$(git -c safe.directory='*' -C "$HERE" remote get-url origin)
+  rm -rf $SRC.new && mkdir -p $HOME_DIR
+  git -c safe.directory='*' clone -q "$HERE" $SRC.new
+  git -C $SRC.new remote set-url origin "$url"
+  rm -rf $SRC && mv $SRC.new $SRC
+}
+
+update() {
+  say "Checking GitHub"
+  local branch old
+  branch=$(git -C $SRC rev-parse --abbrev-ref HEAD) old=$(git -C $SRC rev-parse HEAD)
+  git -C $SRC fetch -q origin "$branch"
+  git -C $SRC merge -q --ff-only FETCH_HEAD
+  if [ "$old" = "$(git -C $SRC rev-parse HEAD)" ]; then echo "Already up to date."; return 0; fi
+  git -C $SRC log --oneline "$old..HEAD"
+  bash $SRC/install.sh apply   # the new version's own steps
+}
+
+apply() { packages; rtl_driver; decoder; service; systemctl restart convwatch convwatch-admin.path; }
+
+serial_setup() {
+  command -v raspi-config >/dev/null || die "This needs Raspberry Pi OS."
+  raspi-config nonint do_serial_cons 1
+  raspi-config nonint do_serial_hw 0
+  local cfg=/boot/firmware/config.txt; [ -f $cfg ] || cfg=/boot/config.txt
+  grep -q '^dtoverlay=disable-bt' $cfg || printf '\n[all]\ndtoverlay=disable-bt\n' >> $cfg
+  systemctl disable -q hciuart 2>/dev/null || true
+  echo "Serial port set up. The Pi must restart to finish."
+}
+
+tunnel_on() {
+  local t=""
+  if [ -f $DATA/tunnel.token ]; then t=$(head -c 4096 $DATA/tunnel.token | tr -d '\r\n'); rm -f $DATA/tunnel.token; fi
+  [[ $t =~ ^eyJ[A-Za-z0-9_=-]{40,}$ ]] || die "No valid tunnel token was given."
+  if ! command -v cloudflared >/dev/null; then
+    say "Installing cloudflared from Cloudflare"
+    curl -fsSL https://pkg.cloudflare.com/cloudflare-public-v2.gpg -o /usr/share/keyrings/cloudflare-public-v2.gpg
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-public-v2.gpg] https://pkg.cloudflare.com/cloudflared any main" \
+      > /etc/apt/sources.list.d/cloudflared.list
+    apt-get update -q && apt-get install -y -q cloudflared
+  fi
+  (umask 077; printf '%s\n' "$t" > $CONF/tunnel.token)
+  systemctl enable -q convwatch-tunnel
+  systemctl restart convwatch-tunnel || { journalctl -u convwatch-tunnel -n 15 --no-pager -o cat || true; die "The tunnel did not connect. Check the token."; }
+  echo "Tunnel connected."
+}
+
+tunnel_off() { systemctl disable -q --now convwatch-tunnel; rm -f $CONF/tunnel.token; echo "Tunnel is off."; }
+
+task() { # Runs one task with its output kept for the web page.
+  local action=$1; shift
+  install -d -m 755 $ADMIN
+  exec 9>/run/convwatch-task.lock; flock -n 9 || die "Another ConvWatch task is running."
+  : > $ADMIN/log.txt; chmod 644 $ADMIN/log.txt
+  status running "$action" ""
+  if bash "$HERE/install.sh" "$@" 9>&- > >(tee -a $ADMIN/log.txt) 2>&1; then status done "$action" ""
+  else
+    sleep 0.3
+    status failed "$action" "$(grep -a '^ERROR: ' $ADMIN/log.txt | tail -1 | cut -c8- || true)"
+    return 1
+  fi
+}
+
+case "${1:-install}" in
+  install)
+    case "$(dpkg --print-architecture)" in arm64|amd64) ;; *) die "ConvWatch needs a 64-bit system. Reinstall Raspberry Pi OS (64-bit)." ;; esac
+    command -v git >/dev/null || { apt-get update -q; apt-get install -y -q git; }
+    copy_source
+    HERE=$SRC task install apply
+    set_password
+    systemctl start convwatch-admin.path
+    say "ConvWatch is running"
+    echo "Open https://$(hostname -I | awk '{print $1}'):8443 and accept the certificate warning once."
+    echo "Check on it any time with: sudo convwatch status" ;;
+  apply) apply ;;
+  requested)
+    want=$(head -c 32 $DATA/admin.request 2>/dev/null | tr -cd 'a-z-') || true
+    trap 'rm -f $DATA/admin.request' EXIT
+    case "$want" in
+      update) task update do-update ;;
+      rtl-driver) task rtl-driver do-rtl-driver ;;
+      serial-setup) task serial-setup do-serial-setup ;;
+      tunnel-on) task tunnel-on do-tunnel-on ;;
+      tunnel-off) task tunnel-off do-tunnel-off ;;
+      reboot) rm -f $DATA/admin.request; systemctl reboot ;;
+      *) die "Unknown task." ;;
+    esac ;;
+  nightly) if grep -q '"auto_update": true' $DATA/settings.json 2>/dev/null; then task update do-update; fi ;;
+  booted) status done booted "" ;;
+  update|rtl-driver|serial-setup|tunnel-on|tunnel-off) task "$1" "do-$1" ;;
+  do-update) update ;;
+  do-rtl-driver) packages; systemctl stop convwatch || true; rtl_driver force; decoder; systemctl start convwatch ;;
+  do-serial-setup) serial_setup ;;
+  do-tunnel-on) tunnel_on ;;
+  do-tunnel-off) tunnel_off ;;
+  *) die "Unknown task: $1" ;;
+esac

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""convwatch: check, fix and administer ConvWatch from the Pi's command line."""
+import getpass, json, os, shutil, ssl, subprocess, sys, time, urllib.request
+
+SRC = os.path.dirname(os.path.abspath(__file__))
+DATA, CONF, ADMIN = "/var/lib/convwatch", "/etc/convwatch", "/var/lib/convwatch-admin"
+HELP = """Usage: sudo convwatch <command>
+
+  status            Is everything working? Shows what to do if not
+  fix               Repair the install, permissions, driver and web server
+  restart           Restart ConvWatch
+  logs              Follow the service log (Ctrl-C to stop)
+  url               Show the web addresses
+  password          Set a new web password and sign everyone out
+  update            Update from GitHub now
+  driver            Reinstall the RTL-SDR driver
+  tunnel            Set up public access through Cloudflare
+  tunnel off        Turn public access off
+  passkey           Make a one-time link that adds a passkey
+  passkeys          List passkeys
+  passkeys remove N Remove passkey number N"""
+
+
+def run(*a, **k):
+    return subprocess.run(a, text=True, **k)
+
+
+def out(*a):
+    return run(*a, capture_output=True).stdout.strip()
+
+
+def as_service(*a, **k):
+    return run("runuser", "-u", "convwatch", "--", "python3", "-B", SRC + "/server.py", *a, **k)
+
+
+def task(name):
+    sys.exit(run("bash", SRC + "/install.sh", name).returncode)
+
+
+def data(name, default):
+    try:
+        with open(os.path.join(DATA, name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def health():
+    ctx = ssl._create_unverified_context()  # loopback, and the certificate is our own
+    with urllib.request.urlopen("https://127.0.0.1:8443/api/health", context=ctx, timeout=5) as r:
+        return json.load(r)
+
+
+def urls():
+    found = [f"https://{ip}:8443" for ip in out("hostname", "-I").split() if ":" not in ip]
+    host = data("settings.json", {}).get("public_host")
+    if host and run("systemctl", "is-active", "-q", "convwatch-tunnel").returncode == 0:
+        found.append(f"https://{host}  (public, passkey only)")
+    return found
+
+
+def status():
+    bad = 0
+
+    def line(ok, what, text, hint=""):
+        nonlocal bad
+        bad += not ok
+        print(f"{'OK  ' if ok else 'FAIL'}  {what:<12} {text}" + (f"\n      {'':<12} Try: {hint}" if hint and not ok else ""))
+
+    service = out("systemctl", "is-active", "convwatch")
+    line(service == "active", "Service", service or "not installed", "sudo convwatch fix")
+    try:
+        h = health()
+        line(True, "Web server", "answering on port 8443")
+        state = {"running": "decoding", "setup": "waiting for a frequency"}.get(h["decoder"], h["decoder"])
+        line(h["decoder"] == "running", "Decoder", state + (f". {h['message']}" if h["message"] else ""),
+             "open Settings in the web page" if h["decoder"] == "setup" else "sudo convwatch logs")
+        if h["modem"]:
+            print(f"      {'Modem':<12} {h['modem']}")
+    except (OSError, ValueError) as e:
+        line(False, "Web server", f"no answer on port 8443 ({e})", "sudo convwatch fix")
+    sys.path.insert(0, SRC)
+    import hardware
+    s = data("settings.json", {})
+    if s.get("source", "rtl") == "rtl":
+        d = hardware.rtl_dongles()
+        line(bool(d) and not d[0]["problem"], "RTL-SDR", (d[0]["problem"] or d[0]["name"]) if d else "not found on USB",
+             "sudo convwatch driver" if d else "plug the dongle in, or check its cable")
+    else:
+        line(os.path.exists(s.get("modem_port", "")), "Modem port", s.get("modem_port", ""), "check the board's connection")
+    line(os.path.exists(DATA + "/password"), "Password", "set" if os.path.exists(DATA + "/password") else "not set",
+         "sudo convwatch password")
+    free = shutil.disk_usage(DATA).free / 1e9
+    line(free > 1.5, "Disk", f"{free:.1f} GB free", "lower the storage limit in Settings")
+    if run("systemctl", "is-enabled", "-q", "convwatch-tunnel", stderr=subprocess.DEVNULL).returncode == 0:
+        up = run("systemctl", "is-active", "-q", "convwatch-tunnel").returncode == 0
+        line(up, "Tunnel", "connected" if up else "not running", "sudo journalctl -u convwatch-tunnel -n 30")
+    try:
+        print(f"      {'Version':<12} {open(CONF + '/version').read().strip()}")
+    except OSError:
+        pass
+    for u in urls():
+        print(f"      {'Open':<12} {u}")
+    sys.exit(1 if bad else 0)
+
+
+def fix():
+    code = run("bash", SRC + "/install.sh", "install").returncode
+    run("systemctl", "reset-failed", "convwatch", stderr=subprocess.DEVNULL)
+    run("systemctl", "restart", "convwatch")
+    if code:
+        sys.exit("The repair did not finish. The reason is above.")
+    for _ in range(20):
+        try:
+            health()
+            break
+        except (OSError, ValueError):
+            time.sleep(1)
+    print()
+    status()
+
+
+def password():
+    a = getpass.getpass("New password (8 or more characters): ")
+    if a != getpass.getpass("Type it again: "):
+        sys.exit("Those did not match. Nothing changed.")
+    if as_service("set-password", input=a + "\n").returncode:
+        sys.exit(1)
+    print("Password changed. Everyone signed in on the local network has been signed out.")
+
+
+def tunnel(args):
+    if args == ["off"]:
+        task("tunnel-off")
+    print("""You need a domain on Cloudflare.
+1. In the Cloudflare dashboard, open Networking, then Tunnels, and create a tunnel.
+2. Copy the install command it shows. Paste it here instead of running it.
+3. When this finishes, open the tunnel's Routes tab in Cloudflare and add a published application
+   for your address. Set the Service URL to http://localhost:8090
+""")
+    host = input("Public address, such as p25.example.com: ").strip()
+    token = getpass.getpass("Tunnel token or install command (hidden): ")
+    token = next((w for w in token.replace('"', " ").split() if w.startswith("eyJ")), "")
+    if not token:
+        sys.exit("That has no tunnel token in it. The token starts with eyJ.")
+    if as_service("set", "public_host=" + host).returncode:
+        sys.exit(1)
+    run("systemctl", "restart", "convwatch")
+    fd = os.open(DATA + "/tunnel.token", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    if run("bash", SRC + "/install.sh", "tunnel-on").returncode:
+        sys.exit(1)
+    print("\nAdd the route in Cloudflare, then run: sudo convwatch passkey")
+
+
+def list_passkeys(args):
+    ks = data("passkeys.json", [])
+    if args[:1] == ["remove"]:
+        if len(args) != 2 or not args[1].isdigit() or not 1 <= int(args[1]) <= len(ks):
+            sys.exit("Give a number from: sudo convwatch passkeys")
+        as_service("passkey-remove", ks[int(args[1]) - 1]["id"], check=True)
+        return print("Removed. That device is signed out.")
+    for i, k in enumerate(ks, 1):
+        used = time.strftime("%Y-%m-%d %H:%M", time.localtime(k["used"])) if k.get("used") else "never"
+        print(f"{i}. {k['name']}, last used {used}")
+    if not ks:
+        print("No passkeys yet. Add one with: sudo convwatch passkey")
+
+
+def passkey():
+    r = as_service("passkey-link", capture_output=True)
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+    print("Open this on the device you want to sign in with. It works once, for 15 minutes:\n\n" + r.stdout.strip())
+
+
+def main():
+    cmd, args = (sys.argv[1] if len(sys.argv) > 1 else "help"), sys.argv[2:]
+    commands = {"status": status, "fix": fix, "password": password, "passkey": passkey,
+                "restart": lambda: sys.exit(run("systemctl", "restart", "convwatch").returncode),
+                "logs": lambda: run("journalctl", "-u", "convwatch", "-n", "50", "-f", "-o", "cat"),
+                "url": lambda: print("\n".join(urls())), "update": lambda: task("update"),
+                "driver": lambda: task("rtl-driver"), "tunnel": lambda: tunnel(args),
+                "passkeys": lambda: list_passkeys(args)}
+    if cmd not in commands:
+        print(HELP)
+        sys.exit(0 if cmd in ("help", "-h", "--help") else 2)
+    if os.geteuid():
+        sys.exit(f"Run this with sudo: sudo convwatch {' '.join(sys.argv[1:])}")
+    try:
+        commands[cmd]()
+    except (KeyboardInterrupt, EOFError):
+        print()
+
+
+if __name__ == "__main__":
+    main()

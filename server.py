@@ -1,0 +1,1049 @@
+#!/usr/bin/env python3
+"""ConvWatch: runs DSD-neo on one conventional P25 channel, logs calls, serves the web GUI.
+
+Two listeners: HTTPS on the local network (password), and plain HTTP on loopback for a
+Cloudflare tunnel (passkeys only, and no access to keys or system tasks). Keys, settings, recordings and the call log live in the data
+directory, never in the source tree.
+"""
+import base64, collections, csv, hashlib, hmac, io, json, os, queue, re, secrets, shutil
+import signal, socket, sqlite3, ssl, subprocess, sys, threading, time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import hardware, mmdvm, passkeys
+
+APP = os.path.dirname(os.path.abspath(__file__))
+DATA = os.environ.get("CONVWATCH_DATA", "/var/lib/convwatch")
+DSD = os.environ.get("CONVWATCH_DSD", "/opt/dsd-neo/bin/dsd-neo")
+PORT = int(os.environ.get("CONVWATCH_PORT", "8443"))
+PUBLIC_PORT = int(os.environ.get("CONVWATCH_PUBLIC_PORT", "8090"))
+CERT = os.environ.get("CONVWATCH_CERT", "/etc/convwatch/cert.pem")
+CERTKEY = os.environ.get("CONVWATCH_CERTKEY", "/etc/convwatch/key.pem")
+ADMIN = os.environ.get("CONVWATCH_ADMIN", "/var/lib/convwatch-admin")
+ADMIN_ACTIONS = ("update", "rtl-driver", "serial-setup", "reboot", "tunnel-on", "tunnel-off")
+API_PORT, AUDIO_PORT, MODEM_PORT = 9911, 23456, 7355
+os.umask(0o077)
+REC = os.path.join(DATA, "recordings")
+os.makedirs(REC, exist_ok=True)
+P = lambda name: os.path.join(DATA, name)
+
+DEFAULTS = {
+    "name": "P25 Repeater", "frequency_mhz": None, "nac": "", "source": "rtl",
+    "device": "0", "gain": 0, "ppm": 0, "auto_ppm": False, "modulation": "c4fm", "bias_tee": False,
+    "modem_port": "", "modem_baud": 115200, "modem_offset": 0, "modem_level": 50, "modem_invert": False,
+    "audio_days": 30, "max_gb": 8, "log_days": 365, "auto_update": False, "public_host": "",
+}
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def write_private(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+class Bad(Exception):
+    """A request the user can fix; the text is shown in the GUI."""
+
+
+# ---------------------------------------------------------------- settings and keys
+lock = threading.RLock()
+settings = {**DEFAULTS, **read_json(P("settings.json"), {})}
+keys = read_json(P("keys.json"), {})  # {"0001": {"label": str, "key": 64 hex}}
+
+
+def number(v, lo, hi, what, kind=float):
+    try:
+        n = kind(v)
+    except (TypeError, ValueError):
+        raise Bad(f"{what} must be a number.")
+    if not lo <= n <= hi:
+        raise Bad(f"{what} must be between {lo} and {hi}.")
+    return n
+
+
+def clean_settings(new):
+    s = dict(settings)
+    s.update({k: v for k, v in new.items() if k in DEFAULTS})
+    s["name"] = str(s["name"]).strip()[:60] or DEFAULTS["name"]
+    if s["frequency_mhz"] in (None, ""):
+        s["frequency_mhz"] = None
+    else:
+        s["frequency_mhz"] = round(number(s["frequency_mhz"], 24, 1766, "Frequency (MHz)"), 6)
+    s["device"] = str(s["device"]).strip() or "0"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", s["device"]):
+        raise Bad("Dongle must be an index such as 0, or its serial number.")
+    s["gain"] = number(s["gain"], 0, 49, "Gain", int)
+    s["ppm"] = number(s["ppm"], -200, 200, "PPM", int)
+    s["nac"] = str(s["nac"]).strip().upper().removeprefix("0X")
+    if s["nac"] and not (re.fullmatch(r"[0-9A-F]{1,3}", s["nac"]) and 0 < int(s["nac"], 16) < 0xFFF):
+        raise Bad("NAC must be hex, 001 to FFE. Leave it blank to accept any.")
+    if s["modulation"] not in ("c4fm", "cqpsk", "auto"):
+        raise Bad("Unknown modulation.")
+    if s["source"] not in ("rtl", "mmdvm"):
+        raise Bad("Unknown receiver type.")
+    for k in ("bias_tee", "auto_update", "auto_ppm", "modem_invert"):
+        s[k] = bool(s[k])
+    s["modem_port"] = str(s["modem_port"]).strip()
+    if s["source"] == "mmdvm" and not re.fullmatch(r"/dev/[A-Za-z0-9._:/+-]{1,150}", s["modem_port"]):
+        raise Bad("Choose the modem's serial port, such as /dev/ttyACM0.")
+    s["modem_baud"] = number(s["modem_baud"], 1, 10 ** 7, "Modem speed", int)
+    if s["modem_baud"] not in mmdvm.BAUDS:
+        raise Bad("Modem speed must be 115200, 230400 or 460800.")
+    s["modem_offset"] = number(s["modem_offset"], -10000, 10000, "Receive offset (Hz)", int)
+    s["modem_level"] = number(s["modem_level"], 1, 100, "Receive level (%)", int)
+    s["public_host"] = re.sub(r"^https?://|/.*$", "", str(s["public_host"]).strip().lower())
+    if s["public_host"] and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", s["public_host"]):
+        raise Bad("Public address must be a full hostname, such as p25.example.com.")
+    s["audio_days"] = number(s["audio_days"], 0, 3650, "Audio days", int)
+    s["log_days"] = number(s["log_days"], 0, 3650, "Call log days", int)
+    if s["log_days"] and (not s["audio_days"] or s["audio_days"] > s["log_days"]):
+        raise Bad("The call log must be kept at least as long as the audio, or the audio has nothing to list it.")
+    s["max_gb"] = number(s["max_gb"], 0.1, 4000, "Storage limit (GB)")
+    return s
+
+
+def key_cells(kid):
+    # DSD-neo spreads an AES key over four slots of one flat keyring.
+    return {kid, (kid + 0x101) & 0xFFFF, (kid + 0x201) & 0xFFFF, (kid + 0x301) & 0xFFFF}
+
+
+def add_key(kid_text, base, label, material):
+    try:
+        kid = int(str(kid_text).strip().lower().removeprefix("0x"), 16 if base != "dec" else 10)
+    except ValueError:
+        raise Bad("Key ID is not a valid number.")
+    if not 0 <= kid <= 0xFFFF:
+        raise Bad("Key ID must be 0000 to FFFF hex (0 to 65535).")
+    hexkey = re.sub(r"[\s:,-]", "", str(material)).lower().removeprefix("0x")
+    if not re.fullmatch(r"[0-9a-f]{64}", hexkey):
+        raise Bad(f"An AES-256 key is 64 hex digits. That was {len(hexkey)} characters"
+                  + ("." if re.fullmatch(r"[0-9a-f]*", hexkey) else ", and some are not hex."))
+    name = f"{kid:04X}"
+    with lock:
+        for other in keys:
+            if other != name and key_cells(int(other, 16)) & key_cells(kid):
+                raise Bad(f"Key ID {name} clashes with {other} inside the decoder, which cannot hold both. "
+                          "Remove one of them.")
+        keys[name] = {"label": str(label).strip()[:60], "key": hexkey}
+        save_keys()
+    return name
+
+
+def save_keys():
+    write_private(P("keys.json"), json.dumps(keys))
+    rows = ["keyid(hex),value0,value1,value2,value3"]
+    rows += [",".join([k] + [v["key"][i:i + 16] for i in range(0, 64, 16)]) for k, v in sorted(keys.items())]
+    write_private(P("keys.csv"), "\n".join(rows) + "\n")
+
+
+# ---------------------------------------------------------------- database
+db = sqlite3.connect(P("calls.db"), check_same_thread=False, isolation_level=None)
+db.row_factory = sqlite3.Row
+db.executescript("""
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS calls(
+  id INTEGER PRIMARY KEY, uid TEXT UNIQUE, start INTEGER, end INTEGER, src INTEGER, tgt INTEGER,
+  kind TEXT, emergency INTEGER DEFAULT 0, enc INTEGER DEFAULT 0, alg INTEGER, kid INTEGER, nac INTEGER,
+  freq INTEGER, talker TEXT DEFAULT '', detail TEXT DEFAULT '', wav TEXT, ms INTEGER);
+CREATE INDEX IF NOT EXISTS calls_start ON calls(start);
+CREATE INDEX IF NOT EXISTS calls_src ON calls(src);
+CREATE TABLE IF NOT EXISTS names(type TEXT, id INTEGER, name TEXT, PRIMARY KEY(type, id));
+""")
+
+
+def q(sql, *args):
+    with lock:
+        return [dict(r) for r in db.execute(sql, args).fetchall()]
+
+
+def names():
+    out = {"radio": {}, "tg": {}}
+    for r in q("SELECT * FROM names"):
+        out[r["type"]][r["id"]] = r["name"]
+    return out
+
+
+# ---------------------------------------------------------------- live fan-out
+class Hub:
+    """Fan-out to browser connections; a slow browser loses old items, never blocks the decoder."""
+
+    def __init__(self, size):
+        self.size, self.subs, self.mu = size, set(), threading.Lock()
+
+    def open(self):
+        s = queue.Queue(self.size)
+        with self.mu:
+            self.subs.add(s)
+        return s
+
+    def close(self, s):
+        with self.mu:
+            self.subs.discard(s)
+
+    def send(self, item):
+        with self.mu:
+            for s in self.subs:
+                while True:
+                    try:
+                        s.put_nowait(item)
+                        break
+                    except queue.Full:
+                        try:
+                            s.get_nowait()
+                        except queue.Empty:
+                            pass
+
+
+live, audio = Hub(100), Hub(25)
+state = {"decoder": "starting", "message": "", "call": None, "snr": None, "cfo": None, "voice_errs": None,
+         "gain": None, "modem": None, "modem_text": ""}
+
+
+def set_state(**kw):
+    if any(state.get(k) != v for k, v in kw.items()):
+        state.update(kw)
+        live.send({"t": "state", "d": dict(state)})
+
+
+# ---------------------------------------------------------------- decoder
+class Decoder:
+    ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+    def __init__(self):
+        self.proc, self.wake, self.log = None, threading.Event(), collections.deque(maxlen=400)
+        self.stopping, self.changed = False, False
+
+    def note(self, line):
+        if line:
+            self.log.append(line[:300])
+
+    def argv(self):
+        s = settings
+        bias = ":bias=on" if s["bias_tee"] else ""
+        source = f"rtl:{s['device']}:{s['frequency_mhz']:.6f}M:{s['gain']}:{s['ppm']}:48:0:1{bias}"
+        test = os.environ.get("CONVWATCH_TEST_IQ")
+        if s["source"] == "mmdvm":
+            source, test = f"tcp:127.0.0.1:{MODEM_PORT}", None
+        a = [DSD] + (["--iq-replay", test, "--iq-replay-rate", "realtime"] if test else ["-i", source])
+        if s["source"] == "rtl" and s["auto_ppm"]:
+            a.append("--auto-ppm")
+        # Locked C4FM matters: with automatic modulation DSD-neo often misses the header that
+        # starts a call after idle time, which mutes the start of an encrypted call.
+        a += ["-f1"] + {"c4fm": ["-mc"], "cqpsk": ["-mq"], "auto": []}[s["modulation"]]
+        a += ["-o", f"udp:127.0.0.1:{AUDIO_PORT}", "-P", "-7", REC, "--wav-journal", P("journal.jsonl"),
+              "--api", str(API_PORT), "--api-token-file", P("api.token")]
+        if s["nac"]:
+            a += ["--nac-allow", s["nac"].zfill(3)]
+        if keys:
+            a += ["-K", P("keys.csv")]
+        return a
+
+    def restart(self):
+        self.changed = True
+        self.wake.set()
+        p = self.proc
+        if p and p.poll() is None:
+            p.terminate()
+
+    def explain(self, code):
+        text = "\n".join(self.log).lower()
+        if "usb_claim_interface" in text or "resource busy" in text or "device or resource busy" in text:
+            return "The RTL-SDR is in use by another program. Stop that program, or unplug and replug the dongle."
+        if "no supported devices" in text or "no matching" in text or "no rtl" in text or "no device" in text:
+            return "No RTL-SDR found. Check that the dongle is plugged in."
+        if "permission" in text or "access denied" in text:
+            return "No permission to open the RTL-SDR. Unplug and replug it, or reboot the Pi."
+        return f"The decoder stopped (exit code {code}). See the decoder log under Settings."
+
+    def run(self):
+        delay = 3
+        while not self.stopping:
+            self.wake.clear()
+            self.changed = False
+            if not settings["frequency_mhz"]:
+                set_state(decoder="setup", message="Enter the repeater output frequency in Settings to start.")
+                self.wake.wait()
+                continue
+            modem.configure({"port": settings["modem_port"], "baud": settings["modem_baud"],
+                             "freq": round(settings["frequency_mhz"] * 1e6) + settings["modem_offset"],
+                             "invert": settings["modem_invert"], "level": settings["modem_level"]}
+                            if settings["source"] == "mmdvm" else None)
+            write_private(P("api.token"), secrets.token_hex(24) + "\n")
+            self.log.clear()
+            started = time.time()
+            set_state(decoder="starting", message="", call=None)
+            try:
+                with lock:
+                    argv = self.argv()
+                self.proc = subprocess.Popen(argv, cwd=DATA, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT)
+            except OSError as e:
+                set_state(decoder="error", message=f"Cannot start the decoder: {e}")
+                self.wake.wait(30)
+                continue
+            for raw in self.proc.stdout:
+                self.note(self.ANSI.sub("", raw.decode("utf-8", "replace")).strip())
+            code = self.proc.wait()
+            if self.stopping:
+                return
+            if self.changed:
+                delay = 3
+                continue
+            set_state(decoder="error", message=self.explain(code), call=None)
+            delay = 3 if time.time() - started > 60 else min(delay * 2, 60)
+            self.wake.wait(delay)
+
+    def stop(self):
+        self.stopping = True
+        self.wake.set()
+        p = self.proc
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(8)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+decoder = Decoder()
+
+
+def on_modem(ok, text):
+    decoder.note(text)
+    set_state(modem=ok, modem_text=text)
+
+
+modem = mmdvm.Source(MODEM_PORT, on_modem, decoder.note)
+
+
+def call_kind(row):
+    text = row.get("event", "")
+    for word, kind in (("Private", "private"), ("Group", "group"), ("Telephone", "phone"), ("Interconnect", "phone")):
+        if word in text:
+            return kind
+    return {2: "voice", 3: "data", 4: "control"}.get(row.get("category"), "other")
+
+
+def on_event(row):
+    if row.get("category") not in (2, 3, 4) or not (row.get("source_id") or row.get("target_id") or row.get("text")):
+        return
+    # The recording journal names the ring as 16 hex digits, the API as decimal.
+    uid = f"{int(row['ring']):016X}-{row['slot']}-{row['push']}"
+    enc = 1 if row.get("enc") else 0
+    end = row.get("event_time") or int(time.time())
+    detail = " ".join(x for x in (row.get("text"), row.get("gps")) if x)
+    if row["category"] != 2 and not detail:
+        detail = re.sub(r"^\S+ \S+ ", "", row.get("event", "")).strip()
+    with lock:
+        db.execute(
+            """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
+            src=excluded.src,tgt=excluded.tgt,kind=excluded.kind,emergency=excluded.emergency,enc=excluded.enc,
+            alg=excluded.alg,kid=excluded.kid,nac=excluded.nac,freq=excluded.freq,talker=excluded.talker,
+            detail=excluded.detail""",
+            (uid, row.get("event_start_time") or end, end, row.get("source_id") or 0, row.get("target_id") or 0,
+             call_kind(row), 1 if row.get("emergency") else 0, enc, row.get("enc_alg") if enc else None,
+             row.get("enc_key") if enc else None,
+             row.get("access_code") if row.get("access_code_kind") == 2 else None,
+             row.get("freq_hz") or round(settings["frequency_mhz"] * 1e6), row.get("alias") or "", detail[:500]))
+    live.send({"t": "calls"})
+
+
+def on_message(m):
+    t = m.get("type")
+    if t == "event":
+        on_event(m["row"])
+    elif t == "call":
+        active = next((s for s in m["slots"] if s["state"] == 2), None)
+        if active:
+            a = active
+            set_state(call={"src": a["src_id"], "tgt": a["tg_id"], "enc": a["enc"], "alg": a["algid"],
+                            "kid": a["kid"], "emergency": a["emergency"], "ms": a["elapsed_ms"],
+                            "kind": "private" if a["kind"] == 3 else "group",
+                            "have_key": not a["enc"] or (a["algid"] == 0x84 and f"{a['kid']:04X}" in keys)})
+        else:
+            set_state(call=None)
+    elif t == "metrics":
+        r = lambda v, n=1: None if v is None else round(v, n)
+        gain = m.get("tuner_gain_tenth_db")
+        set_state(snr=r(m.get("snr_db")), cfo=r(m.get("cfo_hz"), 0), gain=None if gain is None else gain / 10)
+    elif t == "quality":
+        v = m.get("p1_voice") or {}
+        set_state(voice_errs=round(v["errs_per_frame"], 2) if v.get("valid") else None)
+
+
+def api_loop():
+    while not decoder.stopping:
+        try:
+            with socket.create_connection(("127.0.0.1", API_PORT), 3) as s:
+                s.settimeout(20)
+                f = s.makefile("rwb")
+                f.readline()
+                token = open(P("api.token")).read().strip()
+                for c in ({"id": 1, "cmd": "auth", "params": {"token": token}},
+                          {"id": 2, "cmd": "subscribe", "topics": ["call", "event", "metrics", "quality"]}):
+                    f.write(json.dumps(c).encode() + b"\n")
+                f.flush()
+                for line in f:
+                    m = json.loads(line)
+                    if m.get("ok") is False:
+                        raise OSError(m.get("error"))
+                    if m.get("id") == 2:
+                        set_state(decoder="running", message="")
+                    on_message(m)
+        except (OSError, ValueError, KeyError) as e:
+            if not isinstance(e, (ConnectionRefusedError, TimeoutError)):
+                log("decoder API:", repr(e))
+        time.sleep(1)
+
+
+def journal_loop():
+    """Tie finished recordings to call rows. The offset is kept so a restart never drops one."""
+    path, mark = P("journal.jsonl"), P("journal.offset")
+    try:
+        offset = int(open(mark).read())
+    except (FileNotFoundError, ValueError):
+        offset = 0
+    waiting, by_id = {}, {}  # recordings whose call row has not arrived yet; pending ids
+    while True:
+        try:
+            if os.path.getsize(path) < offset:
+                offset = 0
+            with open(path, "rb") as f:
+                f.seek(offset)
+                for line in f:
+                    if not line.endswith(b"\n"):
+                        break
+                    offset += len(line)
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("type") == "publish":
+                        by_id[r["id"]] = r
+                        if len(by_id) > 200:
+                            by_id.pop(next(iter(by_id)))
+                        if r.get("row"):
+                            waiting[r["id"]] = (r, time.time())
+                    elif r.get("type") == "link" and r.get("id") in by_id:
+                        p = {**by_id[r["id"]], **{k: r[k] for k in ("instance", "slot", "row") if k in r}}
+                        waiting[r["id"]] = (p, time.time())
+        except FileNotFoundError:
+            pass
+        for i, (r, seen) in list(waiting.items()):
+            uid = f"{r['instance']}-{r['slot']}-{r['row']}"
+            wav = os.path.basename(r["file"])
+            with lock:
+                hit = db.execute("UPDATE calls SET wav=?, ms=? WHERE uid=?", (wav, r["duration_ms"], uid)).rowcount
+                if not hit and time.time() - seen > 10:  # the event was missed: rebuild the row from the journal
+                    num = lambda v: int(v) if str(v).isdigit() else 0
+                    db.execute("INSERT OR IGNORE INTO calls(uid,start,end,src,tgt,kind,wav,ms) VALUES(?,?,?,?,?,?,?,?)",
+                               (uid, r["start"], r["t"], num(r["source"]), num(r["target"]), "voice", wav,
+                                r["duration_ms"]))
+                    hit = 1
+            if hit:
+                del waiting[i]
+                live.send({"t": "calls"})
+        if not waiting:
+            write_private(mark, str(offset))
+        time.sleep(0.5)
+
+
+def audio_loop():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", AUDIO_PORT))
+    while True:
+        audio.send(s.recv(65536))
+
+
+def rec_path(name):
+    if not name or os.path.basename(name) != name or not name.endswith(".wav"):
+        return None
+    p = os.path.join(REC, name)
+    return p if os.path.isfile(p) else None
+
+
+def remove_wav(name):
+    p = rec_path(name)
+    if p:
+        os.remove(p)
+
+
+tidy = threading.Event()
+
+
+def cleanup_loop():
+    while True:
+        try:
+            now = int(time.time())
+            if settings["audio_days"]:
+                for r in q("SELECT id,wav FROM calls WHERE wav IS NOT NULL AND start<?",
+                           now - settings["audio_days"] * 86400):
+                    remove_wav(r["wav"])
+                    q("UPDATE calls SET wav=NULL WHERE id=?", r["id"])
+            if settings["log_days"]:
+                q("DELETE FROM calls WHERE wav IS NULL AND start<?", now - settings["log_days"] * 86400)
+            files = sorted((e.stat().st_mtime, e.stat().st_size, e.name) for e in os.scandir(REC)
+                           if e.name.endswith(".wav") and not e.name.startswith("TEMP_"))
+            total, limit = sum(f[1] for f in files), settings["max_gb"] * 1e9
+            free = shutil.disk_usage(REC).free
+            for _, size, name in files:
+                if total <= limit and free > 1e9:
+                    break
+                remove_wav(name)
+                q("UPDATE calls SET wav=NULL WHERE wav=?", name)
+                total, free = total - size, free + size
+        except OSError as e:
+            log("cleanup:", e)
+        tidy.wait(600)
+        tidy.clear()
+
+
+# ---------------------------------------------------------------- login
+sessions, failures = {}, []  # token -> (expiry, password stamp or passkey id, public?)
+SESSION = 30 * 86400
+pk = passkeys.Store(DATA, write_private)
+
+
+def password_stamp():
+    try:
+        return os.stat(P("password")).st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def session_ok(token, public):
+    """A session dies with the password or passkey that made it, and never crosses listeners."""
+    expiry, proof, was_public = sessions.get(token, (0, None, None))
+    if expiry < time.time() or was_public != public:
+        return False
+    return any(p["id"] == proof for p in pk.all()) if public else proof == password_stamp()
+
+
+def new_session(proof, public):
+    for t in [t for t, x in list(sessions.items()) if x[0] < time.time()]:
+        sessions.pop(t, None)
+    token = secrets.token_urlsafe(32)
+    sessions[token] = (time.time() + SESSION, proof, public)
+    return ("Set-Cookie", f"convwatch={token}; Path=/; Max-Age={SESSION}; Secure; HttpOnly; SameSite=Strict")
+
+
+def hash_password(pw, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    d = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1)
+    return base64.b64encode(salt).decode() + "$" + base64.b64encode(d).decode()
+
+
+def check_password(pw):
+    try:
+        stored = open(P("password")).read().strip()
+    except FileNotFoundError:
+        return False
+    return hmac.compare_digest(hash_password(pw, base64.b64decode(stored.split("$")[0])), stored)
+
+
+def admin_info():
+    """What the root helper last did. It alone writes these files; this process can only ask."""
+    try:
+        info = read_json(os.path.join(ADMIN, "status.json"), {})
+    except ValueError:
+        info = {}
+    try:
+        info["requested"] = open(P("admin.request")).read().strip()
+    except OSError:
+        info["requested"] = ""
+    info["helper"] = os.path.isdir(ADMIN)
+    return info
+
+
+def ask_admin(action):
+    if action not in ADMIN_ACTIONS:
+        raise Bad("Unknown action.")
+    i = admin_info()
+    if not i["helper"]:
+        raise Bad("The system helper is not installed. Run install.sh on the Pi.")
+    if i["requested"] or i.get("state") == "running":
+        raise Bad("Another system task is still running. Wait for it to finish.")
+    write_private(P("admin.request"), action + "\n")
+
+
+# ---------------------------------------------------------------- web
+CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,wav IS NOT NULL AS has_audio,ms"
+
+
+def call_filter(a):
+    where, args = ["1=1"], []
+    g = lambda k: a.get(k, [""])[0].strip()
+    if g("radio"):
+        t = g("radio")
+        if t.isdigit():
+            where.append("(src=? OR (kind='private' AND tgt=?))")
+            args += [int(t), int(t)]
+        else:
+            where.append("src IN (SELECT id FROM names WHERE type='radio' AND name LIKE ?)")
+            args.append(f"%{t}%")
+    if g("tg").isdigit():
+        where.append("tgt=? AND kind!='private'")
+        args.append(int(g("tg")))
+    extra = {"emergency": "emergency=1", "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL",
+             "nokey": "enc=1 AND wav IS NULL", "private": "kind='private'", "group": "kind='group'",
+             "data": "kind IN ('data','control')"}.get(g("type"))
+    if extra:
+        where.append(extra)
+    if g("before").isdigit():
+        where.append("id<?")
+        args.append(int(g("before")))
+    return " AND ".join(where), args
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    server_version, sys_version = "convwatch", ""
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, body, ctype="application/json", code=200, headers=()):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.common()
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def common(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "script-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'")
+
+    def token(self):
+        c = SimpleCookie(self.headers.get("Cookie", "")).get("convwatch")
+        return c.value if c else ""
+
+    def authed(self):
+        return session_ok(self.token(), self.server.public)
+
+    def wrong_site(self):
+        if self.server.public and self.headers.get("Host", "").lower() != settings["public_host"]:
+            self.close_connection = True
+            self.reply({"error": "Not found."}, code=404)
+            return True
+
+    def do_GET(self):
+        if self.wrong_site():
+            return
+        u = urlsplit(self.path)
+        a = parse_qs(u.query)
+        static = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
+                  "/app.css": ("app.css", "text/css")}
+        try:
+            if u.path in static:
+                name, ctype = static[u.path]
+                return self.reply(open(os.path.join(APP, "web", name), "rb").read(), ctype)
+            if u.path == "/api/health" and not self.server.public and self.client_address[0] == "127.0.0.1":
+                return self.reply({"decoder": state["decoder"], "message": state["message"], "snr": state["snr"],
+                                   "modem": state["modem_text"]})
+            if u.path == "/api/signin":
+                return self.reply({"public": self.server.public})
+            if not self.authed():
+                return self.reply({"error": "Sign in first."}, code=401)
+            if u.path == "/api/init":
+                with lock:
+                    ks = [{"kid": k, "label": v["label"]} for k, v in sorted(keys.items())]
+                return self.reply({"settings": settings, "keys": ks, "names": names(), "state": state,
+                                   "admin": admin_info(), "public": self.server.public,
+                                   "passkeys": [{k: p.get(k) for k in ("id", "name", "added", "used")} for p in pk.all()]})
+            if u.path == "/api/calls":
+                w, args = call_filter(a)
+                return self.reply(q(f"SELECT {CALL_COLS} FROM calls WHERE {w} ORDER BY id DESC LIMIT 100", *args))
+            if u.path == "/api/calls.csv":
+                return self.export(a)
+            if u.path == "/api/stats":
+                return self.stats()
+            if u.path in ("/api/radios", "/api/talkgroups"):
+                # Named IDs are listed even before they are heard.
+                kind, col, more = (("radio", "src", "") if u.path == "/api/radios" else ("tg", "tgt", "AND kind!='private'"))
+                return self.reply(q(f"""SELECT i.id, COALESCE(c.calls,0) AS calls, COALESCE(c.ms,0) AS ms, c.first, c.last,
+                    COALESCE(c.emergencies,0) AS emergencies, COALESCE(c.talker,'') AS talker
+                    FROM (SELECT {col} AS id FROM calls WHERE {col}>0 {more} UNION SELECT id FROM names WHERE type='{kind}') i
+                    LEFT JOIN (SELECT {col} AS id, COUNT(*) AS calls, SUM(ms) AS ms, MIN(start) AS first, MAX(start) AS last,
+                    SUM(emergency) AS emergencies, MAX(talker) AS talker FROM calls WHERE {col}>0 {more} GROUP BY {col}) c
+                    ON c.id=i.id ORDER BY c.last IS NULL, c.last DESC, i.id"""))
+            if u.path == "/api/log":
+                return self.reply({"lines": list(decoder.log)[-200:]})
+            if u.path == "/api/admin":
+                i = admin_info()
+                try:
+                    with open(os.path.join(ADMIN, "log.txt"), errors="replace") as f:
+                        i["log"] = f.read()[-6000:]
+                except OSError:
+                    i["log"] = ""
+                return self.reply(i)
+            if u.path == "/api/hardware":
+                return self.reply(hardware.passive())
+            if u.path == "/api/names.csv":
+                rows = q("SELECT type,id,name FROM names ORDER BY type,id")
+                out = io.StringIO()
+                csv.writer(out).writerows([["type", "id", "name"]] + [list(r.values()) for r in rows])
+                return self.reply(out.getvalue().encode(), "text/csv",
+                                  headers=[("Content-Disposition", "attachment; filename=convwatch-names.csv")])
+            if u.path.startswith("/api/audio/"):
+                return self.wav(u.path.rsplit("/", 1)[1], "download" in a)
+            if u.path == "/api/live":
+                return self.stream(live, "text/event-stream")
+            if u.path == "/api/listen":
+                return self.stream(audio, "application/octet-stream")
+            self.reply({"error": "Not found."}, code=404)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError, TimeoutError):
+            self.close_connection = True
+
+    def stats(self):
+        day = time.localtime()
+        midnight = int(time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1)))
+        r = q("""SELECT COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, COUNT(DISTINCT NULLIF(src,0)) AS radios,
+              COALESCE(SUM(emergency),0) AS emergencies FROM calls WHERE start>=?""", midnight)[0]
+        now = int(time.time()) // 3600 * 3600
+        hours = {x["h"]: x["n"] for x in q("SELECT start/3600*3600 AS h, COUNT(*) AS n FROM calls WHERE start>=? GROUP BY h",
+                                           now - 23 * 3600)}
+        r["hours"] = [[h, hours.get(h, 0)] for h in range(now - 23 * 3600, now + 1, 3600)]
+        used = sum(e.stat().st_size for e in os.scandir(REC) if e.is_file())
+        r.update(used=used, free=shutil.disk_usage(REC).free)
+        self.reply(r)
+
+    def export(self, a):
+        w, args = call_filter(a)
+        n, out = names(), io.StringIO()
+        c = csv.writer(out)
+        c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
+                    "encrypted", "algorithm", "key_id", "nac", "frequency_mhz", "recording", "detail"])
+        safe = lambda s: "'" + s if s and s[0] in "=+-@\t\r" else s  # spreadsheets run these as formulas
+        for r in q(f"SELECT * FROM calls WHERE {w} ORDER BY id DESC", *args):
+            who = n["radio"] if r["kind"] == "private" else n["tg"]
+            c.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["start"])),
+                        "" if r["ms"] is None else r["ms"] / 1000, r["src"], safe(n["radio"].get(r["src"], "")), r["tgt"],
+                        safe(who.get(r["tgt"], "")), r["kind"], r["emergency"], r["enc"],
+                        "" if r["alg"] is None else f"{r['alg']:02X}", "" if r["kid"] is None else f"{r['kid']:04X}",
+                        "" if r["nac"] is None else f"{r['nac']:03X}", "" if not r["freq"] else r["freq"] / 1e6,
+                        r["wav"] or "", safe(r["detail"] or "")])
+        self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
+
+    def wav(self, cid, download):
+        r = q("SELECT wav FROM calls WHERE id=?", int(cid)) if cid.isdigit() else []
+        path = rec_path(r[0]["wav"]) if r else None
+        if not path:
+            return self.reply({"error": "No recording for that call."}, code=404)
+        data = open(path, "rb").read()
+        h = [("Accept-Ranges", "bytes")]
+        if download:
+            h.append(("Content-Disposition", f'attachment; filename="{os.path.basename(path)}"'))
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if m and (m[1] or m[2]):  # Safari will not play audio without range support
+            size = len(data)
+            lo = int(m[1]) if m[1] else max(0, size - int(m[2]))
+            hi = min(int(m[2]), size - 1) if m[1] and m[2] else size - 1
+            if lo > hi:
+                return self.reply(b"", "audio/wav", 416, [("Content-Range", f"bytes */{size}")])
+            return self.reply(data[lo:hi + 1], "audio/wav", 206, h + [("Content-Range", f"bytes {lo}-{hi}/{size}")])
+        self.reply(data, "audio/wav", headers=h)
+
+    def stream(self, hub, ctype):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Connection", "close")
+        self.common()
+        self.end_headers()
+        sse, sub = hub is live, hub.open()
+        try:
+            if sse:
+                self.wfile.write(b"data: " + json.dumps({"t": "state", "d": state}).encode() + b"\n\n")
+            check = 0
+            while True:
+                if time.time() > check:
+                    if not self.authed():
+                        break
+                    check = time.time() + 5
+                try:
+                    item = sub.get(timeout=5)
+                    self.wfile.write(b"data: " + json.dumps(item).encode() + b"\n\n" if sse else item)
+                except queue.Empty:
+                    # Keeps dead connections from piling up: a comment line, or 20 ms of silence.
+                    self.wfile.write(b": ping\n\n" if sse else bytes(320))
+                self.wfile.flush()
+        finally:
+            hub.close(sub)
+
+    LOCAL_ONLY = {"/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link",
+                  "/api/passkeys/remove", "/api/tunnel"}
+
+    def do_POST(self):
+        if self.wrong_site():
+            return
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 2 ** 20 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                self.close_connection = True
+                return self.reply({"error": "Bad request."}, code=400)
+            body = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            self.close_connection = True
+            return self.reply({"error": "Bad request."}, code=400)
+        try:
+            if self.server.public and self.path.startswith("/api/passkey/"):
+                return self.passkey(self.path[13:], body)
+            if self.path == "/api/login" and not self.server.public:
+                return self.login(str(body.get("password", "")))
+            if not self.authed():
+                return self.reply({"error": "Sign in first."}, code=401)
+            if self.server.public and self.path in self.LOCAL_ONLY:
+                raise Bad("For safety, this only works on the Pi's own network.")
+            fn = {"/api/logout": self.logout, "/api/settings": self.save_settings, "/api/keys/add": self.key_add,
+                  "/api/keys/remove": self.key_remove, "/api/name": self.save_name, "/api/calls/delete": self.delete_call,
+                  "/api/admin": self.admin, "/api/probe": self.probe,
+                  "/api/names/import": self.import_names,
+                  "/api/passkeys/link": self.passkey_link, "/api/passkeys/remove": self.passkey_remove,
+                  "/api/tunnel": self.tunnel, "/api/restart": self.restart,
+                  "/api/password": self.password}.get(self.path)
+            if not fn:
+                return self.reply({"error": "Not found."}, code=404)
+            fn(body)
+        except (Bad, passkeys.Refused) as e:
+            self.reply({"error": str(e)}, code=400)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError, TimeoutError):
+            self.close_connection = True
+
+    def login(self, pw):
+        now = time.time()
+        failures[:] = [t for t in failures if t > now - 300]
+        if len(failures) >= 10:
+            raise Bad("Too many wrong passwords. Wait five minutes.")
+        if not check_password(pw):
+            failures.append(now)
+            raise Bad("Wrong password.")
+        self.reply({"ok": True}, headers=[new_session(password_stamp(), False)])
+
+    def passkey(self, step, b):
+        host = settings["public_host"]
+        if step == "options":
+            token = b.get("token")
+            if token and not pk.link_ok(token):
+                raise Bad("That link expired or was already used. Make a new one.")
+            self.reply({"challenge": pk.challenge("new" if token else "login"), "rp": host})
+        elif step == "register":
+            pk.register(b, host)
+            self.reply({"ok": True})
+        elif step == "login":
+            self.reply({"ok": True}, headers=[new_session(pk.sign_in(b, host), True)])
+        else:
+            self.reply({"error": "Not found."}, code=404)
+
+    def passkey_link(self, _):
+        if not settings["public_host"]:
+            raise Bad("Set up the public address first. Passkeys belong to that address.")
+        self.reply({"link": pk.make_link(settings["public_host"])})
+
+    def passkey_remove(self, b):
+        pk.remove(b.get("id"))
+        self.reply({"ok": True})
+
+    def tunnel(self, b):
+        global settings
+        if not b.get("on"):
+            ask_admin("tunnel-off")
+            return self.reply({"ok": True})
+        m = re.search(r"eyJ[A-Za-z0-9_=-]{40,}", str(b.get("token", "")))
+        if not m:
+            raise Bad("Paste the tunnel token from Cloudflare. It starts with eyJ. The whole install command works too.")
+        with lock:
+            new = clean_settings({"public_host": b.get("public_host", "")})
+            if not new["public_host"]:
+                raise Bad("Enter the public address you set in Cloudflare.")
+            write_private(P("tunnel.token"), m[0] + "\n")
+            ask_admin("tunnel-on")
+            settings = new
+            write_private(P("settings.json"), json.dumps(settings, indent=1))
+        self.reply({"ok": True})
+
+    def logout(self, _):
+        sessions.pop(self.token(), None)
+        self.reply({"ok": True})
+
+    def password(self, b):
+        if not check_password(str(b.get("current", ""))):
+            raise Bad("Current password is wrong.")
+        if len(str(b.get("new", ""))) < 8:
+            raise Bad("Use at least 8 characters.")
+        write_private(P("password"), hash_password(str(b["new"])) + "\n")
+        self.reply({"ok": True}, headers=[new_session(password_stamp(), False)])  # every other session just ended
+
+    def save_settings(self, b):
+        global settings
+        if self.server.public:
+            b = {k: v for k, v in b.items() if k not in ("public_host", "auto_update")}
+        with lock:
+            new = clean_settings(b)
+            radio = ("frequency_mhz", "device", "gain", "ppm", "nac", "modulation", "bias_tee",
+                     "source", "auto_ppm", "modem_port", "modem_baud", "modem_offset", "modem_level", "modem_invert")
+            changed = any(new[k] != settings[k] for k in radio)
+            settings = new
+            write_private(P("settings.json"), json.dumps(settings, indent=1))
+        if changed:
+            decoder.restart()
+        tidy.set()
+        self.reply(settings)
+
+    def key_add(self, b):
+        kid = add_key(b.get("kid", ""), b.get("base"), b.get("label", ""), b.get("key", ""))
+        decoder.restart()
+        self.reply({"kid": kid})
+
+    def key_remove(self, b):
+        with lock:
+            if keys.pop(str(b.get("kid")), None) is None:
+                raise Bad("That key is already gone.")
+            save_keys()
+        decoder.restart()
+        self.reply({"ok": True})
+
+    def save_name(self, b):
+        if b.get("type") not in ("radio", "tg"):
+            raise Bad("Unknown name type.")
+        i, name = number(b.get("id"), 1, 0xFFFFFF, "ID", int), str(b.get("name", "")).strip()[:60]
+        if name:
+            q("INSERT OR REPLACE INTO names VALUES(?,?,?)", b["type"], i, name)
+        else:
+            q("DELETE FROM names WHERE type=? AND id=?", b["type"], i)
+        self.reply({"ok": True})
+
+    def delete_call(self, b):
+        i = number(b.get("id"), 1, 2 ** 53, "Call", int)
+        for r in q("SELECT wav FROM calls WHERE id=?", i):
+            remove_wav(r["wav"])
+        q("DELETE FROM calls WHERE id=?", i)
+        self.reply({"ok": True})
+
+    def admin(self, b):
+        ask_admin(b.get("action"))
+        self.reply({"ok": True})
+
+    def probe(self, b):
+        """Open the serial ports and ask for a modem. Skips the one already in use."""
+        busy = settings["modem_port"] if settings["source"] == "mmdvm" and state.get("modem") else None
+        found = []
+        for p in mmdvm.ports():
+            if busy and os.path.realpath(p) == os.path.realpath(busy):
+                found.append({"port": busy, "baud": settings["modem_baud"], "name": state["modem_text"], "in_use": True})
+            elif (hit := mmdvm.probe(p)):
+                found.append(hit)
+        self.reply(found)
+
+    def import_names(self, b):
+        """CSV rows of 'id,name', or 'type,id,name' as exported. Other lines are counted and skipped."""
+        default = b.get("type") if b.get("type") in ("radio", "tg") else "radio"
+        good, skipped = [], 0
+        for row in csv.reader(io.StringIO(str(b.get("csv", "")).lstrip("\ufeff"))):
+            row = [c.strip() for c in row]
+            kind = default
+            if row and row[0].lower() in ("radio", "tg"):
+                kind, row = row[0].lower(), row[1:]
+            if len(row) >= 2 and row[0].isdigit() and 0 < int(row[0]) <= 0xFFFFFF and row[1]:
+                good.append((kind, int(row[0]), row[1][:60]))
+            elif any(row):
+                skipped += 1
+        if not good:
+            raise Bad("No usable rows. Each line needs an ID, a comma, then a name, such as 4001,Engine 1.")
+        with lock:
+            db.execute("BEGIN")
+            db.executemany("INSERT OR REPLACE INTO names VALUES(?,?,?)", good)
+            db.execute("COMMIT")
+        self.reply({"added": len(good), "skipped": skipped})
+
+    def restart(self, _):
+        decoder.restart()
+        self.reply({"ok": True})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    public = False
+    request_queue_size = 32
+
+    def handle_error(self, request, address):
+        e = sys.exc_info()[1]
+        if not isinstance(e, (OSError, ssl.SSLError)):
+            super().handle_error(request, address)
+
+
+def main():
+    if sys.argv[1:] == ["set-password"]:
+        pw = sys.stdin.readline().rstrip("\n")
+        if len(pw) < 8:
+            sys.exit("Use at least 8 characters.")
+        return write_private(P("password"), hash_password(pw) + "\n")
+    if sys.argv[1:] == ["passkey-link"]:
+        if not settings["public_host"]:
+            sys.exit("Set up the tunnel first: sudo convwatch tunnel")
+        return print(pk.make_link(settings["public_host"]))
+    if sys.argv[1:2] == ["passkey-remove"]:
+        return pk.remove(sys.argv[2])
+    if sys.argv[1:2] == ["set"]:  # used by the command line tool
+        new = clean_settings(dict([sys.argv[2].split("=", 1)]))
+        return write_private(P("settings.json"), json.dumps(new, indent=1))
+    save_keys()
+    srv = Server(("0.0.0.0", PORT), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(CERT, CERTKEY)
+    # The handshake runs in each connection's own thread, so one stalled client cannot block the rest.
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    try:  # start a fresh journal once every line of the old one has been read
+        if os.path.getsize(P("journal.jsonl")) == int(open(P("journal.offset")).read()):
+            os.remove(P("journal.jsonl"))
+            os.remove(P("journal.offset"))
+    except (OSError, ValueError):
+        pass
+    public = Server(("127.0.0.1", PUBLIC_PORT), Handler)
+    public.public = True
+    threading.Thread(target=public.serve_forever, daemon=True).start()
+    modem.start()
+    for fn in (decoder.run, api_loop, journal_loop, audio_loop, cleanup_loop):
+        threading.Thread(target=fn, daemon=True).start()
+
+    def quit_(*_):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, quit_)
+    signal.signal(signal.SIGINT, quit_)
+    log(f"ConvWatch on https://0.0.0.0:{PORT}")
+    srv.serve_forever()
+    decoder.stop()
+    time.sleep(1)  # let the last call's row and recording land
+
+
+if __name__ == "__main__":
+    main()
