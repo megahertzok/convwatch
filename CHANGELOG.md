@@ -1,14 +1,20 @@
 # Release notes
 
-Newest first. ConvWatch shows this list under Settings, System.
+Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
 ## 1.9 (2026-12-28)
 
 - New: incidents. Group calls, add notes, and export it all as one zip with a readable page, the recordings and a spreadsheet. Recordings in an incident are not cleaned up.
-- New: encrypted backup and restore, under Settings, System. Settings, keys, names, users, passkeys and alerts in one file.
+- New: encrypted backup and restore, under Settings, Updates and backup. Settings, keys, names, users, passkeys and alerts in one file.
 - New: an audit log of who changed, downloaded or signed in to what.
 - New: keywords. Calls whose transcript has a word you choose are flagged, and can send an alert.
 - New: Keep playing the talkgroup, a switch on the Calls page. After a recording ends, the next one on that talkgroup plays.
+- New: trails on the map. Select a radio to see where it was, connected in order, with moving lines and arrows for the direction and a replay. What is shown can be switched on or off.
+- New: see where the transcripts stand under Settings, Watch and transcripts, and on the Playback page: the download, the queue, how far behind it is and when it should catch up.
+- New: Settings, System shows the processor, memory, storage, network and temperature, with up to 90 days of history. It warns when something runs low or the power supply is too weak, and alerts can carry that too. The storage limits moved there. Updates and backups have their own page.
+- New: optional recaps by Claude with your own API key. Off by default, switched on per channel and talkgroup, with a monthly spending limit. Sends transcripts, never audio.
+- Changed: the map shows only the last known position of each radio until you select one.
+- Changed: the speech model downloads over several connections, drops slow ones, has a second source, and continues after an interruption instead of starting over.
 - Changed: the public address can do everything the local page can: users, roles, encryption keys, alerts, receivers, updates and remote access itself. Only signing in with a password stays local.
 - Changed: turning off remote access or changing its address warns you first when you are using it at that moment.
 

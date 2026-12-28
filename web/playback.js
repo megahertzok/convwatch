@@ -1,6 +1,6 @@
 'use strict';
 // ---- playback: a timeline of transmissions, played one after another
-let reel = [], lanes = [], span = [0, 1], queue = null, waitTimer = 0;  // queue: null, or {at: index into reel, waiting: at the end}
+let recapOf = new Map(), reel = [], lanes = [], span = [0, 1], queue = null, waitTimer = 0;  // queue: null, or {at: index into reel, waiting: at the end}
 const pf = $('#pb-filters'), TALK_GAP = 30;  // seconds of silence that end one conversation and start another
 const laneOf = c => srcType(c) === 'mdc' ? 'c' + c.chan : c.to_radio ? 'p' : 't' + c.tgt;
 const laneName = k => k[0] === 'c' ? chanName(+k.slice(1)) : k === 'p' ? 'Private calls' : label('tg', +k.slice(1));
@@ -17,7 +17,9 @@ async function loadTimeline() {
   await loadTalkgroupList();
   const [from, to] = range(), playing = queue && reel[queue.at]?.id;
   const rows = await api('timeline?' + new URLSearchParams({from, to, chan: pf.chan.value, tg: pf.tg.value, radio: pf.radio.value, say: pf.say.value}));
-  wordsArrived(rows); const said = rows.reduce((n, c) => n + (c.text || '').length + c.keep, 0);
+  // The newest recap of a conversation is shown with it.
+  recapOf = new Map(); let mark = 0; for (const r of (await api('recaps?' + new URLSearchParams({from, to}))).sort((a, b) => a.id - b.id)) if (r.kind !== 'daily') { mark += r.id; for (const i of r.ids) recapOf.set(i, r); }
+  loadQueue.soon(); wordsArrived(rows); const said = rows.reduce((n, c) => n + (c.text || '').length + c.keep, mark * 1e6);
   if (said === loadTimeline.said && rows.length === reel.length && rows.at(-1)?.id === reel.at(-1)?.id && rows[0]?.id === reel[0]?.id && loadTimeline.names === JSON.stringify(names)) return;
   loadTimeline.names = JSON.stringify(names); loadTimeline.said = said;
   reel = rows; lanes = [...new Set(rows.map(laneOf))].sort((a, b) => laneName(a).localeCompare(laneName(b)));
@@ -60,7 +62,8 @@ function drawReel() {
     const b = el('button', {type: 'button'}, icon('play'), 'Play this conversation'); b.onclick = guard(() => start(first, j));
     const save = el('a', {className: 'btn', href: bundle(talk), download: ''}, icon('down'), 'Download'); save.title = 'The whole conversation as one audio file';
     const lens = talk.reduce((n, c) => n + (c.ms || 0), 0);
-    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), ...(may('incidents') ? [button('Add to incident', () => addToIncident(talk))] : []), save, b)),
+    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), ...(canRecap() && talk.some(c => c.text && recapOk(c)) ? [(() => { const b = el('button', {type: 'button', textContent: 'Recap'}); b.onclick = guard(async () => { const r = await askRecap({ids: talk.map(c => c.id)}, b); box.querySelector('.recap')?.remove(); box.querySelector('.head').after(recapCard(r)); }); return b; })()] : []), ...(may('incidents') ? [button('Add to incident', () => addToIncident(talk))] : []), save, b)),
+      ...[...new Set(talk.map(c => recapOf.get(c.id)).filter(Boolean))].map(recapCard),
       ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)}), quote(c)); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, ...(c.flags ? [el('span', {className: 'tag t-no', textContent: c.flags.split(',').map(f => FLAGS[f]).join(', ')})] : []), get); }));
     out.push(box); i = j;
   }

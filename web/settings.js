@@ -14,7 +14,7 @@ function openSettings(want) {
 const showing = () => cats.find(s => !s.hidden)?.dataset.cat;
 async function refreshSettings() {
   const c = showing();
-  if (c === 'storage') await loadStats(); else if (c === 'receivers') await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') { await drawNotes(); drawBackup(); } else if (c === 'audit') await loadAudit(); else if (c === 'watch') { await drawWatch(); drawSpeech((await api('init')).speech); }
+  if (c === 'system') await Promise.all([loadStats(), loadHealth()]); else if (c === 'receivers') await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'updates') { await drawNotes(); drawBackup(); } else if (c === 'audit') await loadAudit(); else if (c === 'watch') { await drawWatch(); await loadQueue(); }
 }
 function fill(form, s) { for (const i of form.elements) if (i.name in s && i.type !== 'radio') i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
 function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }

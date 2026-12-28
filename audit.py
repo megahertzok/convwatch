@@ -4,7 +4,7 @@ Secrets never get here: a key or password that changed is only ever "changed". N
 """
 import copy, hashlib, time
 
-import alerts
+import alerts, recaps
 from core import DEFAULTS, db, keys, names, q, settings
 
 with db:
@@ -13,7 +13,7 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit(at);""")
 
 LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
           "log_days": "days to keep the call log", "signal_days": "days to keep the signaling log", "auto_update": "nightly updates", "frequency_mhz": "frequency",
-          "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts",
+          "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "encrypted": "include encrypted calls",
           "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "chans": "channels", "on": "turned on"}
 HIDDEN = {"next_channel", "scan_ok"}
 
@@ -44,7 +44,9 @@ def snap(people):
         if cid.isdigit() and int(cid) in chan:
             for tg, r in [("", w)] + list(w.get("tgs", {}).items()):
                 watch[cid, tg] = {"name": chan[int(cid)] + (f" talkgroup {tg}" if tg else ""), **{k: v for k, v in r.items() if k != "tgs"}}
+    claude = {k: mark(v) if k == "key" else v for k, v in recaps.conf.items() if k != "since"}
     return {
+        "Claude recaps": {0: {"name": "settings", **claude}},
         "Setting": {k: s[k] for k in DEFAULTS if k not in ("channels", "receivers", "watch") and k not in HIDDEN},
         "Channel": {c["id"]: c for c in s["channels"]}, "Receiver": {r["id"]: {"name": str(r["id"]), **r} for r in s["receivers"]}, "Watch rules for": watch,
         "User": {u["id"]: {"name": u["name"], "role": role(u), "turned off": u["off"], "password": mark(u["hash"])} for u in people.users},
@@ -81,7 +83,7 @@ def compare(a, b):
                     if x == y or rules and k == "name" or k == "id" or rules and k not in old and not y:
                         continue
                     n = LABELS.get(k, k.replace("_", " "))
-                    bits.append(f"{n} changed" if k in HASHED and kind in ("User", "Key", "Alert destination") else f"{n} {show(y)}" + (f" (was {show(x)})" if k in old else ""))
+                    bits.append(f"{n} changed" if k in HASHED and kind in ("User", "Key", "Alert destination", "Claude recaps") else f"{n} {show(y)}" + (f" (was {show(x)})" if k in old else ""))
                 if bits:
                     out.append(f"{kind} {new['name']}: " + "; ".join(bits))
     return out
@@ -110,7 +112,7 @@ def told(path, b, people):
         "passkeys/remove": lambda: "Removed a passkey", "users/signout": lambda: f"Signed out {who(b.get('id'))} everywhere",
         "logo": lambda: "Changed the logo" if b.get("image") else "Removed the logo", "admin": lambda: ADMIN.get(b.get("action")),
         "tunnel": lambda: "Turned on remote access" if b.get("on") else "Turned off remote access", "dongles/serial": lambda: f"Wrote serial number {b.get('serial')} to a dongle",
-        "alerts/test": lambda: "Sent a test alert", "transcribe": lambda: f"Asked for {count(len(b.get('ids') or []), 'transcript')}",
+        "alerts/test": lambda: "Sent a test alert", "transcribe/skip": lambda: "Cleared the transcript queue", "claude/test": lambda: "Tested Claude recaps", "recap": lambda: "Asked Claude for a recap" + (f" of incident {inc(b.get('incident'))}" if b.get("incident") else f" of {count(len(b.get('ids') or []), 'call')}"), "transcribe": lambda: f"Asked for {count(len(b.get('ids') or []), 'transcript')}",
         "backup": lambda: "Downloaded a backup, with keys and users", "backup/restore": lambda: "Restored a backup: " + ", ".join(map(str, b.get("parts") or [])),
         "incidents/save": lambda: f"Changed incident {inc(b.get('id'))}" if b.get("id") else f"Started incident {str(b.get('name', '')).strip()[:80]}",
         "incidents/remove": lambda: f"Deleted incident {inc(b.get('id'))}", "incidents/drop": lambda: "Removed an entry from an incident",

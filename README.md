@@ -13,6 +13,7 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
 - Maps transmissions from radios that send GPS
 - Optional transcripts made on your own computer, searchable, that light up word by word during playback
+- Optional recaps by Claude, off by default, with your own API key and a spending limit
 - Encryption watchdog, unknown radio flags and keywords
 - Incidents: group calls with notes, and export them as one file
 - Encrypted backup, and an audit log of who changed what
@@ -263,9 +264,26 @@ show in the call list, can be searched, and light up as the recording plays, wit
 jump to it. Words the computer was unsure about have a dotted line.
 
 They are made on your own computer by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Audio never leaves it. The
-first time, it downloads the program and a speech model (31 to 181 MB). Radio audio is hard to understand, so expect
+first time, it downloads the program and a speech model (32 to 190 MB). An interrupted download picks up where it stopped. Radio audio is hard to understand, so expect
 mistakes, and never rely on a transcript for anything that matters. English only. Radio decoding always comes first, so on a
 Pi the transcripts can lag behind when it is busy. The transcript of an encrypted call is stored in plain text, like its recording.
+
+**Transcripts right now**, on the same settings page, shows the download, what is being written, what waits, how far behind it is
+and when it should catch up. The Playback page has a short version. Newest calls go first.
+
+## Claude recaps (optional)
+
+Skip this unless you want it. It is off by default and nothing else depends on it. With your own API key, Claude by Anthropic
+writes short recaps of conversations, once each ends, once a day, or when you press Recap.
+
+- **Text leaves your computer.** Transcripts go to Anthropic. Audio and encryption keys never do, and the API does not take audio anyway.
+- **You pick the traffic.** Every channel and talkgroup starts off. Nothing goes out from one you did not switch on, also not by hand. Calls that were encrypted on the air need one more switch.
+- **You set the limit.** ConvWatch checks a monthly dollar limit before every request, and can spread it over the month. It counts only its own use.
+- **Some Claude plans include API credits.** The settings page explains how to use them without paying extra. Leave auto-reload off in the Claude Console, because only that stops charges for certain.
+- **You set the tone.** Professional, blunt or sarcastic, plus your own instructions. Jokes are off when someone may be hurt.
+
+Recaps show on the Playback and Reports pages, and can go to the same places as alerts. They come from imperfect transcripts, so the
+recording is what counts. The API key is stored on your computer, never shown again, and included in encrypted backups.
 
 ## Watch rules and alerts
 
@@ -289,7 +307,7 @@ Flags show in the call list and on the Reports page. To be told right away, add 
 | Webhook | Anything that accepts JSON, such as Home Assistant or Node-RED |
 
 Each destination gets only what you pick: emergencies, the watchdog, unknown radios, keywords, radios being disabled or monitored
-remotely, a channel that stops working, or the weekly summary. Messages are text only and pass through that company's servers. They never carry audio or
+remotely, a channel that stops working, recaps, or the weekly summary. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
 ## Users and roles
@@ -302,18 +320,27 @@ second late, because ConvWatch waits until it knows whose call it is.
 
 ## Map
 
-Transmissions that carry a GPS position appear on the Map page and get a pin button in the call log. The map background is
+Transmissions that carry a GPS position appear on the Map page and get a pin button in the call log. Each radio is shown where it
+was last heard. Select one to see its trail, with arrows and a moving line for the direction, and press play to replay the trip.
+**What is shown** turns each part on or off for your browser. Lines join the positions radios sent, not the roads they took. The map background is
 loaded by your browser from OpenStreetMap, so that service sees which area you are viewing. It is not sent radio IDs,
 positions or audio.
 
 ## Backup and restore
 
-SD cards die. Under **Settings > System**, **Download backup** makes one encrypted file with your settings, encryption keys, names,
+SD cards die. Under **Settings > Updates and backup**, **Download backup** makes one encrypted file with your settings, encryption keys, names,
 users, passkeys and alerts. Recordings and the call log are not in it. It asks for your password or passkey again first, because it is
 the one way keys leave the computer. Keep the file somewhere else, and do not lose the passphrase. Nobody can open it without that.
 
 To restore, install ConvWatch, sign in, and open the file under **Restore**. You choose which parts to bring back. What was there
 before is kept in `/var/lib/convwatch/before-restore`. Remote access needs the Cloudflare command again. Passkeys keep working if the address is the same.
+
+## System health
+
+**Settings > System** shows how busy the processor, memory, disk and network are, the temperature, and which part of ConvWatch uses
+what, with a history of up to 90 days. The storage limits are there too. A red bar on every page tells administrators when the disk or memory
+runs low, the processor is overloaded, or the computer is too hot. On a Raspberry Pi it also warns about a weak power supply. To
+get that as a message, tick it for a destination under Alerts.
 
 ## Audit log
 
@@ -374,7 +401,7 @@ If you ever lock yourself out, run `sudo convwatch passkey` on the server, or si
 
 ## Updates
 
-Use **Settings > System**, or `sudo convwatch update`. **Check for updates** shows what is new first. The same release notes
+Use **Settings > Updates and backup**, or `sudo convwatch update`. **Check for updates** shows what is new first. The same release notes
 are in [CHANGELOG.md](CHANGELOG.md). Every update saves a backup, and `sudo convwatch rollback` returns to the version before.
  Nightly updates are off until you turn them on. Settings, keys,
 names, recordings and the call log live outside the code, so updates never touch them and they never reach GitHub.
@@ -400,7 +427,7 @@ sensible choices and there is no malice here, but review it yourself before you 
 **Your audio stays yours.** Nothing here copies, uploads or shares your audio, keys, logs or locations with any public
 service, archive or feed. There is no telemetry and no account. ConvWatch contacts the internet only to install and update
 itself, to load map images in your browser, and for things you choose to turn on: alerts (text only), the one-time speech
-model download, and the Cloudflare tunnel. We are not the
+model download, Claude recaps (transcripts only, off by default), and the Cloudflare tunnel. We are not the
 government. We like small government and personal privacy, and this is built that way.
 
 **Not affiliated with anyone.** ConvWatch is not connected to, endorsed by or a copy of GenWatch, Genesis or Motorola

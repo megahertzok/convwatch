@@ -11,7 +11,7 @@ from core import Bad, P, db, keys, lock, log, names, q, read_json, settings, wri
 EVENTS = {
     "emergency": "Emergency calls and alarms", "watchdog": "Encryption watchdog", "unknown": "Unknown radios", "keyword": "Keywords in transcripts",
     "command": "Radio disabled, enabled or monitored remotely",
-    "trouble": "A channel stops or comes back", "report": "Weekly summary",
+    "trouble": "A channel stops or comes back", "health": "This computer runs low or hot", "report": "Weekly summary", "recap": "Recaps by Claude",
 }
 # name, then the fields a person fills in: (field, label, secret, must match)
 KINDS = {
@@ -54,11 +54,11 @@ class Failed(Exception):
         self.code, self.data = code, data or {}
 
 
-def post(url, body=None, form=None, headers=None, get=False):
+def post(url, body=None, form=None, headers=None, get=False, timeout=20):
     data = None if get else json.dumps(body).encode() if form is None else urllib.parse.urlencode(form).encode()
     h = {"Content-Type": "application/json" if form is None else "application/x-www-form-urlencoded", "User-Agent": "ConvWatch", **(headers or {})}
     try:
-        with opener.open(urllib.request.Request(url, data, h), timeout=20) as r:
+        with opener.open(urllib.request.Request(url, data, h), timeout=timeout) as r:
             raw = r.read(500_000)
     except urllib.error.HTTPError as e:
         raw = e.read(20_000)
@@ -377,7 +377,7 @@ def telegram_chats(token, pid=None):
 
 
 # ---------------------------------------------------------------- what each channel and talkgroup should do
-WATCH = {"enc": "", "unknown": False, "text": False}
+WATCH = {"enc": "", "unknown": False, "text": False, "recap": False}
 
 
 def rule(chan, tgt=None):

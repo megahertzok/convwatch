@@ -62,7 +62,7 @@ async function loadReport() {
   if (r.talkgroups.length) out.push(card('Busiest talkgroups', chart(r.talkgroups, 'tg')));
   if (r.radios.length) out.push(card('Busiest radios', chart(r.radios, 'radio')));
   if (r.new.length) out.push(card('Heard for the first time', el('p', {className: 'newids'}, ...r.new.flatMap(x => [idButton(x.type, x.id), ' ']))));
-  $('#rep-title').textContent = `${day(from)} to ${day(dayStart(to, -1))}`; $('#rep-body').replaceChildren(...out);
+  $('#rep-title').textContent = `${day(from)} to ${day(dayStart(to, -1))}`; $('#rep-body').replaceChildren(...out); await loadRecaps(from / 1000, to / 1000);
 }
 rf.oninput = () => guard(loadReport)(); rf.onsubmit = e => e.preventDefault(); $('#rep-print').onclick = () => { const was = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; print(); document.documentElement.dataset.theme = was; };
 
@@ -75,31 +75,70 @@ async function drawWatch() {
   $('#watch-list').replaceChildren(...S.channels.map(c => {
     const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = c.mode !== 'analog', f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
     const enc = el('select', {}, ...encOptions()); if (![...enc.options].some(o => o.value === w.enc)) enc.append(opt(w.enc, 'Must be encrypted with key ' + w.enc.slice(4))); enc.value = w.enc;
-    const tick = (on, t) => { const i = el('input', {type: 'checkbox', checked: on}); return [i, el('label', {className: 'check'}, i, ' ' + t)]; }, [unk, unkL] = tick(w.unknown, 'Flag unknown radios'), [txt, txtL] = tick(w.text, 'Make transcripts');
+    const tick = (on, t) => { const i = el('input', {type: 'checkbox', checked: on}); return [i, el('label', {className: 'check'}, i, ' ' + t)]; }, [unk, unkL] = tick(w.unknown, 'Flag unknown radios'), [txt, txtL] = tick(w.text, 'Make transcripts'), [rec, recL] = tick(w.recap, 'Recap with Claude'), cl = last.claude.on;
     function row(id, r = {}) {
       const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return s; };
       const known = heard.find(t => String(t.id) === String(id)) || names.tg[id], pick = el('select', {}, ...(id && !known ? [opt(id, id)] : []), opt('', 'Choose a talkgroup'), ...[...new Set([...heard.map(t => t.id), ...Object.keys(names.tg).map(Number)])].sort((a, b) => a - b).map(t => opt(t, names.tg[t] ? `${names.tg[t]} (${t})` : t)), opt('other', 'Another ID'));
-      const own = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), e = el('select', {}, opt('same', 'Same'), ...encOptions()), u = three(r.unknown), t = three(r.text), rm = el('button', {type: 'button', textContent: 'Remove'});
+      const own = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), e = el('select', {}, opt('same', 'Same'), ...encOptions()), u = three(r.unknown), t = three(r.text), c2 = three(r.recap), rm = el('button', {type: 'button', textContent: 'Remove'});
       if (r.enc != null && ![...e.options].some(o => o.value === r.enc)) e.append(opt(r.enc, 'Must be encrypted with key ' + r.enc.slice(4)));
       pick.value = id || ''; e.value = r.enc ?? 'same'; pick.onchange = () => { own.hidden = pick.value !== 'other'; if (!own.hidden) own.focus(); };
-      const box = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, own), el('label', {}, 'Encryption', e), el('label', {}, 'Flag unknown radios', u), el('label', {}, 'Transcripts', t), rm); rm.onclick = () => { box.remove(); drawWatch.dirty = true; };
-      box.value = () => { const i = pick.value === 'other' ? own.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, {...(e.value === 'same' ? {} : {enc: e.value}), ...(u.value ? {unknown: u.value === '1'} : {}), ...(t.value ? {text: t.value === '1'} : {})}]; };
+      const box = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, own), el('label', {}, 'Encryption', e), el('label', {}, 'Flag unknown radios', u), el('label', {}, 'Transcripts', t), ...(cl ? [el('label', {}, 'Recap with Claude', c2)] : []), rm); rm.onclick = () => { box.remove(); drawWatch.dirty = true; };
+      box.value = () => { const i = pick.value === 'other' ? own.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, {...(e.value === 'same' ? {} : {enc: e.value}), ...(u.value ? {unknown: u.value === '1'} : {}), ...(t.value ? {text: t.value === '1'} : {}), ...(c2.value ? {recap: c2.value === '1'} : {})}]; };
       return box;
     }
     const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); drawWatch.dirty = true; };
     rows.append(...Object.entries(w.tgs).map(([i, r]) => row(i, r)));
-    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, txtL),
+    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, txtL, ...(cl ? [recL] : [])),
       ...(voice ? [el('p', {className: 'hint', textContent: 'Talkgroups that should be treated differently. Same means the same as the channel.'}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
     f.oninput = () => drawWatch.dirty = true;
-    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, text: txt.checked, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
+    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, text: txt.checked, recap: rec.checked, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
     return f;
   }), ...(S.channels.length ? [] : [el('p', {className: 'hint', textContent: 'Add a channel first.'})]));
 }
-function drawSpeech(s) {
-  const mb = n => (n / 1e6).toFixed(0), t = $('#speech-state'), slow = s.speed > 1 ? ` This computer needs ${s.speed.toFixed(1)} seconds for each second of audio, so busy times take a while to catch up.` : '';
-  t.textContent = s.step === 'error' ? s.error : s.step === 'download' ? `Downloading the speech model, ${mb(s.count[0])} of ${mb(s.count[1])} MB.` : !s.wanted && !s.waiting ? 'Off. Turn on transcripts for a channel or talkgroup above.' : (s.waiting ? `${s.waiting} recording${s.waiting > 1 ? 's' : ''} waiting.` : 'Up to date.') + slow;
-  t.classList.toggle('err', s.step === 'error');
+// ---- where the transcripts stand: what is being written, what waits, and how far behind that is
+const mb = n => (n / 1e6).toFixed(0), span_ = s => s < 90 ? Math.round(s) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? (s / 3600).toFixed(s < 36000 ? 1 : 0) + ' h' : Math.round(s / 86400) + ' days';
+const MODEL = {tiny: 'Fast', base: 'Balanced', small: 'Best'};
+function queueHead(s) {
+  const wait = s.waiting, late = s.oldest ? Date.now() / 1000 - s.oldest : 0;
+  if (s.step === 'error') return ['bad', wait ? `Stopped, ${wait} waiting` : 'Stopped'];
+  if (s.step === 'download') return ['busy', s.what === 'engine' ? 'Downloading the speech engine' : `Downloading the speech model, ${Math.floor(s.count[0] / s.count[1] * 100)}%`];
+  if (!s.wanted && !wait) return ['off', 'Transcripts are off'];
+  return wait ? ['busy', `${wait} waiting, ${span_(late)} behind`] : ['ok', 'Up to date'];
 }
+function drawQueue(box, s, full) {
+  const [tone, head] = queueHead(s), stat = (v, t) => el('div', {className: 'stat'}, el('b', {textContent: v}), el('span', {textContent: t})), out = [];
+  if (full) out.push(el('h2', {textContent: 'Transcripts right now'}), el('p', {className: 'tqhead ' + tone}, el('i'), head));
+  if (s.step === 'error') out.push(el('p', {className: 'err', textContent: s.error + (s.retry ? ` It tries again in ${span_(s.retry)}.` : '')}));
+  if (s.step === 'download' && s.count) {
+    const [a, b] = s.count, bar = el('div', {className: 'big-meter'}, el('i')); bar.firstChild.style.width = a / b * 100 + '%'; bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuenow', Math.round(a / b * 100));
+    out.push(bar, el('p', {className: 'hint', textContent: `${mb(a)} of ${mb(b)} MB` + (s.rate ? `, ${s.rate > 1e6 ? (s.rate / 1e6).toFixed(1) + ' MB' : Math.round(s.rate / 1e3) + ' KB'} a second, about ${span_((b - a) / s.rate)} left` : '') + '. It picks up where it stopped if the connection drops.'}));
+  }
+  if (s.wanted || s.waiting || s.day) {
+    out.push(el('div', {className: 'stats'}, stat(s.waiting, 'waiting' + (s.audio ? `, ${span_(s.audio)} of audio` : '')), stat(s.oldest ? span_(Date.now() / 1000 - s.oldest) : 'None', 'behind, oldest waiting'), stat(!s.waiting ? 'Now' : s.left != null ? '~' + span_(s.left) : s.load ? 'Not soon' : '?', 'until caught up'), stat(s.hour, 'written in the last hour'), stat(s.day, 'in the last 24 hours')));
+    if (s.speed) out.push(el('p', {className: 'hint', textContent: s.speed <= 1 ? `This computer writes ${(1 / s.speed).toFixed(1)} times as fast as people talk.` : `This computer needs ${s.speed.toFixed(1)} seconds for each second of audio.`}));
+    if (s.load >= .95) out.push(el('p', {className: 'err', textContent: 'Calls come in faster than this computer can write them. Choose a faster model, or turn on transcripts for fewer talkgroups. Whatever waits longer than two days is dropped.'}));
+  }
+  const who = c => (c.src ? label(srcType(c), c.src) : 'No ID') + (c.tgt ? ', ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : ''), line = (c, t, cls) => { const b = el('button', {type: 'button', className: 'tqrow ' + (cls || '')}, el('time', {textContent: when(c.start)}), el('b', {textContent: who(c)}), el('span', {textContent: secs(c.ms)}), el('small', {textContent: t})); b.title = 'Play'; b.onclick = guard(() => play(c)); return b; };
+  const list = (t, rows) => rows.length ? [el('div', {className: 'tqlist'}, el('h3', {textContent: t}), ...rows)] : [];
+  const shown = s.queue.slice(0, full ? 12 : 6), more = s.waiting - shown.length - (s.now ? 1 : 0);
+  out.push(...list('Writing now', s.now ? [line(s.now, span_(s.now.for) + ' so far', 'live')] : []), ...list('Next, newest first', [...shown.map((c, i) => line(c, `Number ${i + 1}`)), ...(shown.length && more > 0 ? [el('p', {className: 'hint', textContent: `and ${more} more`})] : [])]),
+    ...list('Just finished', s.recent.map(c => line(c, `${c.words ? c.words + ' words' : 'no speech found'}, took ${c.took} s` + (c.after < 86400 ? `, ready ${span_(c.after)} after the call` : '')))));
+  if (full && me.admin) {
+    const again = el('button', {type: 'button', textContent: 'Try again now'}), skip = el('button', {type: 'button', textContent: 'Clear the queue'});
+    again.onclick = guard(async () => { await api('transcribe/retry', {}); setTimeout(guard(loadQueue), 600); }); skip.onclick = guard(async () => { if (!confirm(`Skip the ${s.waiting} waiting recordings? They stay, and you can still transcribe one from the player.`)) return; await api('transcribe/skip', {}); await loadQueue(); });
+    out.push(el('p', {className: 'hint', textContent: `Speech model: ${MODEL[s.model]}, ${mb(s.bytes)} MB, ${s.installed ? 'installed' : s.step === 'download' ? 'on its way' : 'not downloaded yet'}.`}));
+    if (s.step === 'error' || s.waiting) out.push(el('div', {className: 'row'}, ...(s.step === 'error' ? [again] : []), ...(s.waiting ? [skip] : [])));
+  }
+  box.replaceChildren(...out);
+}
+async function loadQueue() {
+  const set = page === 'settings' && showing() === 'watch', pb = page === 'playback'; if (!set && !pb || !may('recordings')) return;
+  const s = await api('transcripts');
+  if (set) drawQueue($('#tq-settings'), s, true);
+  if (pb) { const d = $('#tq-play'), [tone, head] = queueHead(s); d.hidden = !s.wanted && !s.waiting && s.step !== 'download'; d.firstElementChild.replaceChildren(el('span', {className: 'tqhead ' + tone}, el('i'), 'Transcripts: ' + head[0].toLowerCase() + head.slice(1))); if (d.open) drawQueue(d.lastElementChild, s); }
+}
+loadQueue.soon = () => { loadQueue.t ||= setTimeout(() => { loadQueue.t = 0; loadQueue().catch(() => {}); }, 400); };
+$('#tq-play').ontoggle = () => loadQueue.soon(); setInterval(() => { if (!document.hidden && $('#app') && !$('#app').hidden) loadQueue.soon(); }, 5000);
 
 // ---- alerts
 const HOW = {
@@ -133,7 +172,7 @@ function editAlert(p) {
   const pick = f.elements.kind, tick = (value, text, on) => el('label', {className: 'check'}, el('input', {type: 'checkbox', value, checked: on}), ' ' + text);
   pick.replaceChildren(...Object.entries(last.alert_kinds).map(([k, v]) => opt(k, v[0]))); pick.value = kind; pick.parentElement.hidden = !!p;
   f.elements.name.value = p?.name || ''; f.elements.short.checked = !!p?.short; f.elements.on.checked = !p || p.on; f.elements.on.parentElement.hidden = !p;
-  f.querySelector('.events').replaceChildren(...Object.entries(last.alert_events).map(([k, t]) => tick(k, t, p ? p.events.includes(k) : !['unknown', 'command'].includes(k))));
+  f.querySelector('.events').replaceChildren(...Object.entries(last.alert_events).map(([k, t]) => tick(k, t, p ? p.events.includes(k) : !['unknown', 'command', 'recap', 'keyword'].includes(k))));
   f.elements.allchans.checked = !p || p.chans === null; f.elements.allchans.onchange = () => f.querySelector('.achans').hidden = f.elements.allchans.checked; f.elements.allchans.onchange();
   f.querySelector('.achans').replaceChildren(...S.channels.map(c => tick(c.id, c.name, !!p?.chans?.includes(c.id)))); f.querySelector('.scope').hidden = S.channels.length < 2;
   function shape() {
@@ -171,6 +210,86 @@ function mailSignIn(p) {
   }
   begin(p.kind === 'm365'); d.showModal();
 }
-function drawExtras(d) { drawAlerts(d); drawSpeech(d.speech); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
+function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawClaude(d.claude); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
 onForm('#f-words', async f => { S = await api('settings', {keywords: f.keywords.value.split(/[\n,]+/)}); f.keywords.value = S.keywords.join('\n'); toast(S.keywords.length ? 'Keywords saved' : 'No keywords are watched now'); });
 onForm('#f-speech', f => saveSettings(f, 'Transcript settings saved')); onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
+
+// ---- recaps by Claude
+const canRecap = () => me.recaps && may('recaps');
+// The same rule the server applies. Only administrators know the rules here, others get told by the server.
+const recapOk = c => { const w = S.watch; if (!me.admin || !w) return true; const r = w[c.chan] || {}, t = !c.to_radio && r.tgs?.[c.tgt] || {}; return !!(t.recap ?? r.recap); };
+const recapCard = r => el('article', {className: 'recap'}, el('b', {textContent: r.title}), el('p', {textContent: r.text}), el('small', {textContent: 'Written by Claude from computer transcripts'}));
+async function loadRecaps(from, to) {
+  const box = $('#rep-recaps'); if (!may('recordings')) return box.replaceChildren();
+  const rows = await api(`recaps?from=${Math.floor(from)}&to=${Math.floor(to)}`), KIND = {daily: 'Whole day', incident: 'Incident'};
+  box.replaceChildren(...(rows.length ? [el('section', {className: 'card rep'}, el('h2', {textContent: 'Recaps by Claude'}), el('p', {className: 'hint', textContent: 'Written by a computer from computer transcripts. The recordings are what counts.'}), ...rows.map(recapBox))] : []));
+  function recapBox(r) { return el('article', {className: 'recap'}, el('b', {textContent: r.title}), el('p', {textContent: r.text}), el('small', {textContent: [KIND[r.kind] || (r.tgt ? label('tg', r.tgt) : r.chan ? chanName(r.chan) : 'Selected calls'), `${when(r.start)} to ${when(r.end)}`, `${r.ids.length} transmissions`].join(', ')})); }
+}
+const askRecap = async (body, b) => { b.disabled = true; const was = b.textContent; b.textContent = 'Claude is reading'; try { return await api('recap', body); } finally { b.disabled = false; b.textContent = was; } };
+const fc = $('#f-claude');
+function drawClaude(c) {
+  if (!fc.contains(document.activeElement) || !drawClaude.done) { for (const e of fc.elements) if (e.name && e.name in c) e.type === 'checkbox' ? e.checked = c[e.name] : e.value = c[e.name]; drawClaude.done = true; }
+  fc.key.placeholder = c.stored ? 'Saved. Leave blank to keep it.' : 'sk-ant-'; $('#cl-forget').hidden = !c.stored; $('#cl-test').hidden = !c.stored;
+  const usd = n => '$' + (n > 0 && n < .01 ? n.toFixed(4) : n.toFixed(2));
+  $('#cl-state').textContent = !c.on ? 'Off. Nothing is sent anywhere.' : c.error || `On. ${usd(c.month)} of ${usd(c.budget)} used, ${usd(c.today)} today. Up to ${usd(c.left)} more today. Renews ${new Date(c.renews * 1000).toLocaleDateString()}.` + (c.ok ? ` Last recap ${when(c.ok)}.` : ''); $('#cl-state').classList.toggle('err', c.on && !!c.error);
+  const picks = S.channels.map(ch => { const r = S.watch[ch.id] || {}, tg = on => Object.entries(r.tgs || {}).filter(([, t]) => t.recap === on).map(([i]) => label('tg', +i)), yes = tg(true), no = tg(false); return r.recap ? `${ch.name}: everything${no.length ? ' except ' + no.join(', ') : ''}` : yes.length ? `${ch.name}: only ${yes.join(', ')}` : ''; }).filter(Boolean);
+  $('#cl-what').replaceChildren(...(picks.length ? picks.flatMap(t => [t, el('br')]) : ['Nothing is picked, so nothing is sent.']));
+  $('#cl-meter').hidden = !c.on; $('#cl-meter').firstChild.style.width = Math.min(100, c.month / (c.budget || 1) * 100) + '%';
+}
+onForm(fc, async f => {
+  const o = {}; for (const e of f.elements) if (e.name) o[e.name] = e.type === 'checkbox' ? e.checked : e.value;
+  if (o.on && !last.claude.on && !confirm('Turn on Claude recaps? Transcripts of the channels and talkgroups you choose will be sent to Anthropic.')) return;
+  const c = await api('claude', o); f.key.value = ''; await init(); drawClaude.done = false; drawClaude(c); toast(o.on ? 'Saved. Choose channels under Watch and transcripts.' : 'Saved');
+});
+$('#cl-test').onclick = guard(async () => { const b = $('#cl-test'); b.disabled = true; try { $('#cl-out').textContent = (await api('claude/test', {})).text; $('#cl-out').hidden = false; } finally { b.disabled = false; await init(); } });
+$('#cl-forget').onclick = guard(async () => { if (!confirm('Turn off recaps and remove the key from this computer? Delete the key in the Claude Console too if you do not need it.')) return; const c = await api('claude/forget', {}); await init(); drawClaude.done = false; drawClaude(c); toast('Turned off'); });
+
+// ---- how this computer is doing
+const bytes = n => n >= 1e9 ? (n / 1e9).toFixed(n < 1e10 ? 1 : 0) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB' : Math.round(n / 1e3) + ' KB', pct = n => Math.round(n) + '%', rate = n => bytes(n) + '/s';
+const svg = (t, a = {}, ...kids) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in a) e.setAttribute(k, a[k]); e.append(...kids); return e; };
+// i is the column in a history row, limit the line above which it is too much
+const CHARTS = [{t: 'Processor', max: 100, f: pct, limit: 90, s: [{i: 1, n: 'Average'}], extra: r => `Peak ${pct(r[2])}`}, {t: 'Memory', max: 100, f: pct, limit: 90, s: [{i: 3, n: 'In use'}]}, {t: 'Storage', max: 100, f: pct, limit: 95, s: [{i: 4, n: 'In use'}]},
+  {t: 'Network', f: rate, s: [{i: 5, n: 'Received', c: 'c1'}, {i: 6, n: 'Sent', c: 'c2'}]}, {t: 'Temperature', max: 100, f: n => Math.round(n) + ' °C', limit: 80, s: [{i: 7, n: 'Processor'}]}];
+const stamp = (t, h) => new Date(t * 1000).toLocaleString([], h > 24 ? {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false} : {hour: '2-digit', minute: '2-digit', hour12: false});
+function chart(c, h, hours) {
+  const rows = h.rows.filter(r => r[c.s[0].i] != null), W = Math.max(260, chart.w), H = 150, L = 64, R = 10, T = 10, B = 22, box = el('figure', {className: 'hchart'}), now_ = rows.at(-1);
+  const top = c.max || (m => { const p = 10 ** Math.floor(Math.log10(m)); return [1, 2, 5, 10].find(k => k * p >= m) * p; })(Math.max(1000, ...rows.flatMap(r => c.s.map(s => r[s.i])))), x = t => L + (t - h.from) / (h.to - h.from) * (W - L - R), y = v => T + (1 - Math.min(v, top) / top) * (H - T - B);
+  const g = svg('svg', {viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', 'aria-label': `${c.t}, ${now_ ? c.s.map(s => `${s.n.toLowerCase()} ${c.f(now_[s.i])}`).join(', ') + ' at the end' : 'no data yet'}`});
+  for (const v of [0, top / 2, top]) { g.append(svg('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid_'})); const t = svg('text', {x: L - 7, y: y(v) + 4, 'text-anchor': 'end'}); t.textContent = c.f(v); g.append(t); }
+  for (const k of [0, .5, 1]) { const t = svg('text', {x: L + k * (W - L - R), y: H - 5, 'text-anchor': k ? k === 1 ? 'end' : 'middle' : 'start'}); t.textContent = k === 1 ? 'now' : stamp(h.from + k * (h.to - h.from), hours); g.append(t); }
+  if (c.limit) g.append(svg('line', {x1: L, x2: W - R, y1: y(c.limit), y2: y(c.limit), class: 'limit'}));
+  for (const s of c.s) {
+    let d = '', prev = 0, alone = [];  // a gap means the computer was off
+    rows.forEach((r, i) => { const gap = r[0] - prev > h.step * 2.5; d += `${gap ? 'M' : 'L'}${x(r[0]).toFixed(1)} ${y(r[s.i]).toFixed(1)}`; if (gap && !(rows[i + 1]?.[0] - r[0] <= h.step * 2.5)) alone.push(r); prev = r[0]; });
+    if (d) g.append(svg('path', {d, class: 'ln ' + (s.c || 'c1')})); for (const r of alone) g.append(svg('circle', {cx: x(r[0]), cy: y(r[s.i]), r: 2.5, class: 'pt ' + (s.c || 'c1')}));
+  }
+  const cross = svg('line', {y1: T, y2: H - B, class: 'cross', visibility: 'hidden'}), spots = c.s.map(s => svg('circle', {r: 4.5, class: 'spot ' + (s.c || 'c1'), visibility: 'hidden'})), tip = el('div', {className: 'htip', hidden: true}); g.append(cross, ...spots);
+  const show = px => {
+    if (!rows.length) return; const r = rows.reduce((a, b) => Math.abs(x(b[0]) - px) < Math.abs(x(a[0]) - px) ? b : a); show.at = rows.indexOf(r);
+    cross.setAttribute('x1', x(r[0])); cross.setAttribute('x2', x(r[0])); cross.setAttribute('visibility', 'visible'); spots.forEach((p, k) => { p.setAttribute('cx', x(r[0])); p.setAttribute('cy', y(r[c.s[k].i])); p.setAttribute('visibility', 'visible'); });
+    tip.replaceChildren(el('b', {textContent: c.s.length > 1 ? c.s.map(s => `${s.n} ${c.f(r[s.i])}`).join(', ') : c.f(r[c.s[0].i])}), el('span', {textContent: stamp(r[0], hours) + (c.extra ? ', ' + c.extra(r).toLowerCase() : '')})); tip.hidden = false;
+    const k = x(r[0]) / W; tip.style.left = k * 100 + '%'; tip.style.transform = `translateX(${-k * 100}%)`;
+  }, hide = () => { tip.hidden = true; for (const e of [cross, ...spots]) e.setAttribute('visibility', 'hidden'); };
+  g.tabIndex = 0; g.addEventListener('pointermove', e => { const b = g.getBoundingClientRect(); show((e.clientX - b.left) / b.width * W); }); g.addEventListener('pointerdown', e => { const b = g.getBoundingClientRect(); show((e.clientX - b.left) / b.width * W); });
+  g.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') hide(); }); g.addEventListener('blur', hide); g.addEventListener('focus', () => { if (tip.hidden) show(W); });
+  g.addEventListener('keydown', e => { const n = {ArrowLeft: -1, ArrowRight: 1}[e.key]; if (n && rows.length) { e.preventDefault(); show(x(rows[Math.max(0, Math.min(rows.length - 1, (show.at ?? rows.length - 1) + n))][0])); } });
+  box.append(el('figcaption', {}, el('b', {textContent: c.t}), ...(c.s.length > 1 ? c.s.map(s => el('span', {className: 'key_'}, el('i', {className: s.c}), s.n)) : []), ...(c.limit ? [el('span', {className: 'key_'}, el('i', {className: 'lim'}), 'Too high')] : [])), el('div', {className: 'hplot'}, g, tip));
+  return box;
+}
+async function loadHealth() {
+  const hours = +$('#h-range').value, d = await api('computer?hours=' + hours), n = d.now, a = d.about; if (!(page === 'settings' && showing() === 'system')) return;
+  const span2 = s => s > 172800 ? Math.floor(s / 86400) + ' days' : s > 7200 ? Math.floor(s / 3600) + ' hours' : Math.floor(s / 60) + ' minutes';
+  $('#h-low').replaceChildren(...d.low.map(x => el('div', {className: 'card lowcard', role: 'alert'}, el('b', {textContent: x.title}), el('p', {textContent: x.text}))));
+  $('#h-about').textContent = `${a.name}, ${a.cores} cores, ${a.system}. Running for ${span2(a.up)}.`;
+  const bad = new Set(d.low.map(x => x.what)), tile = (k, t, v, sub, part) => { const m = el('div', {className: 'big-meter' + (bad.has(k) ? ' bad' : '')}, el('i')); m.firstChild.style.width = Math.min(100, part) + '%'; return el('div', {className: 'stat'}, el('span', {textContent: t + (bad.has(k) ? ', too high' : '')}), el('b', {textContent: v}), ...(part == null ? [] : [m]), el('small', {textContent: sub})); };
+  $('#h-now').replaceChildren(...(n.at ? [tile('cpu', 'Processor', pct(n.cpu), 'in the last 10 seconds', n.cpu), tile('mem', 'Memory', pct(n.mem), `${bytes(n.ram_free)} of ${bytes(n.ram)} free`, n.mem), tile('disk', 'Storage', pct(n.disk), `${bytes(n.free)} of ${bytes(n.size)} free`, n.disk),
+    tile('net', 'Network', rate(n.rx + n.tx), `${rate(n.rx)} in, ${rate(n.tx)} out`), ...(n.temp ? [tile('temp', 'Temperature', Math.round(n.temp) + ' °C', 'slows down from 80 °C', n.temp)] : [])] : [el('p', {className: 'hint', textContent: 'The first reading takes ten seconds.'})]));
+  $('#h-using').replaceChildren(...(d.using.length ? [el('table', {className: 'huse'}, el('thead', {}, el('tr', {}, ...['Part of ConvWatch', 'Processor', 'Memory'].map(t => el('th', {textContent: t})))), el('tbody', {}, ...d.using.map(u => el('tr', {}, el('td', {textContent: u.name}), el('td', {textContent: u.cpu.toFixed(1) + '%'}), el('td', {textContent: bytes(u.ram)})))))] : []));
+  if (d.tight != null) $('#usage').textContent += ` The disk only has room for about ${d.tight} GB of recordings, so your ${S.max_gb} GB limit is never reached.`;
+  const box = $('#h-charts'); if (box.contains(document.activeElement) || box.matches(':hover') && box.childElementCount && loadHealth.hours === hours) return;  // someone is reading it
+  loadHealth.hours = hours; chart.w = box.clientWidth > 720 ? (box.clientWidth - 24) / 2 : box.clientWidth;
+  const list = CHARTS.filter(c => c.t !== 'Temperature' || n.temp || d.history.rows.some(r => r[7] != null)); box.replaceChildren(...(d.history.rows.length ? list.map(c => chart(c, d.history, hours)) : [el('p', {className: 'hint', textContent: 'History starts now. The first points show after a few minutes.'})]));
+  const every = Math.max(1, Math.ceil(d.history.rows.length / 48));
+  $('#h-table .scroll').replaceChildren(el('table', {className: 'huse'}, el('thead', {}, el('tr', {}, ...['Time', ...list.flatMap(c => c.s.map(s => c.s.length > 1 ? s.n : c.t))].map(t => el('th', {textContent: t})))), el('tbody', {}, ...d.history.rows.filter((_, i) => i % every === 0).reverse().map(r => el('tr', {}, el('td', {textContent: stamp(r[0], hours)}), ...list.flatMap(c => c.s.map(s => el('td', {textContent: r[s.i] == null ? '' : c.f(r[s.i])}))))))));
+}
+$('#h-range').onchange = guard(async () => { $('#h-range').blur(); await loadHealth(); }); setInterval(() => { if (!document.hidden && page === 'settings' && showing() === 'system') loadHealth().catch(() => {}); }, 10000);

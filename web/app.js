@@ -129,7 +129,7 @@ function drawChannels() {
 let es;
 function connect() {
   es?.close(); es = new EventSource('api/live');
-  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { if (page === 'settings' && showing() === 'watch') later(); } else later(); };
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { loadQueue.soon(); } else later(); };
   es.onerror = () => { state = {...state, offline: true}; drawChannels(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
@@ -301,41 +301,116 @@ document.querySelectorAll('.addname').forEach(f => {
   file.onchange = async () => { err.textContent = ''; try { const r = await api('names/import', {type: f.elements.kind?.value || type, csv: await file.files[0].text()}); await done(`${r.added} names imported` + (r.skipped ? `, ${r.skipped} lines skipped` : '')); } catch (x) { err.textContent = x.message; } file.value = ''; };
 });
 
-// ---- map
-let map, dots, focus;
-function showOnMap(c) { focus = c; const h = Math.ceil((Date.now() / 1000 - c.start) / 3600), s = $('#map-filters').hours; for (const o of s.options) if (+o.value >= h) { if (+s.value < h) s.value = o.value; break; } $('#map-filters').radio.value = ''; location.hash = 'map'; }
+// ---- map: the last position of every radio, and the trail of the one you select
+const MAP0 = {trail: 'picked', line: true, move: true, dots: true, times: false, fade: true, tags: true, gap: '15', size: '1'};
+let map, dots, focus, picked = '', mo = {...MAP0}, trails = new Map(), rider, riding = 0;
+try { mo = {...MAP0, ...JSON.parse(localStorage.getItem('map') || '{}')}; } catch {}
+const radioKey = c => srcType(c) + c.src;
+function showOnMap(c) { focus = c; picked = radioKey(c); const h = Math.ceil((Date.now() / 1000 - c.start) / 3600), s = $('#map-filters').hours; for (const o of s.options) if (+o.value >= h) { if (+s.value < h) s.value = o.value; break; } location.hash = 'map'; }
+// Positions within about 25 m of each other are one stop, with a first and a last time.
+function stopsOf(calls) {
+  const out = [];
+  for (const c of calls) { const p = out.at(-1); if (p && L.latLng(p.c.lat, p.c.lon).distanceTo([c.lat, c.lon]) < 25) { p.c = {...c, emergency: p.c.emergency || c.emergency}; p.to = c.start; p.n++; } else out.push({c, from: c.start, to: c.start, n: 1}); }
+  return out;
+}
+const legsOf = stops => { const gap = +mo.gap * 60, legs = [], jumps = []; stops.forEach((s, i) => { if (!i) return void legs.push([s]); if (gap && s.from - stops[i - 1].to > gap) { jumps.push([stops[i - 1], s]); legs.push([s]); } else legs.at(-1).push(s); }); return {legs, jumps}; };
+const ll = s => [s.c.lat, s.c.lon];
 async function loadMap() {
   if (!map) {
     map = L.map('map', {zoomControl: true, attributionControl: true}).setView([39, -97], 4);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
-    dots = L.layerGroup().addTo(map);
+    dots = L.layerGroup().addTo(map); map.on('zoomend', () => arrows());
+    map.on('popupopen', () => loadMap.open = true).on('popupclose', () => loadMap.open = false);
   }
   map.invalidateSize();
-  const rows = await api('locations?' + new URLSearchParams(new FormData($('#map-filters'))));
-  if (map.getContainer().contains(document.activeElement) && loadMap.open && !focus) return;  // leave an open popup alone
-  dots.clearLayers();
-  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n), latest = new Map();
-  for (const c of rows) if (!latest.has(c.src)) latest.set(c.src, c);
-  let target;
-  for (const c of [...rows].reverse()) {
-    const last = latest.get(c.src) === c, color = c.emergency ? css('--bad') : last ? css('--ok') : css('--blue');
-    const m = L.circleMarker([c.lat, c.lon], {radius: last ? 9 : 5, color, weight: 2, fillColor: color, fillOpacity: last ? .85 : .35}).addTo(dots);
-    if (last) m.bindTooltip(label(srcType(c), c.src), {permanent: latest.size <= 25, direction: 'top', offset: [0, -8]});
-    m.bindPopup(() => {
-      const d = el('div', {className: 'pop'}, idButton(srcType(c), c.src), el('span', {textContent: when(c.start) + (c.tgt ? ', to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '')}), el('span', {textContent: c.lat.toFixed(5) + ', ' + c.lon.toFixed(5)}));
-      if (c.has_audio && may('recordings')) { const b = el('button', {textContent: 'Play'}); b.prepend(icon('play')); b.onclick = guard(() => play(c)); d.append(b); }
-      return d;
-    });
-    if (focus && focus.id === c.id) target = m;
-  }
-  map.off('popupopen popupclose').on('popupopen', () => loadMap.open = true).on('popupclose', () => loadMap.open = false);
-  const f = new FormData($('#map-filters')), view = f.get('hours') + '|' + f.get('radio');
-  if (target) { map.setView(target.getLatLng(), Math.max(map.getZoom(), 15)); target.openPopup(); }
-  else if (rows.length && loadMap.view !== view) map.fitBounds(L.latLngBounds(rows.map(c => [c.lat, c.lon])).pad(.2), {maxZoom: 15});
-  focus = null; loadMap.view = rows.length ? view : null;
-  $('#map-note').textContent = rows.length ? `${rows.length} position${rows.length > 1 ? 's' : ''} from ${latest.size} radio${latest.size > 1 ? 's' : ''}` : 'No positions in this time range.';
+  const rows = await api('locations?hours=' + $('#map-filters').hours.value); if (page !== 'map') return;
+  if ((riding || map.getContainer().contains(document.activeElement) && loadMap.open) && !focus) return;  // leave a replay or an open popup alone
+  const same = JSON.stringify(rows); if (same === loadMap.same && !focus) return; loadMap.same = same; loadMap.rows = rows; drawMap();
 }
-$('#map-filters').oninput = () => later();
+function drawMap() {
+  const rows = loadMap.rows || [], css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), size = +mo.size; stopRide(); dots.clearLayers(); trails = new Map(); let target;
+  for (const c of [...rows].reverse()) { const k = radioKey(c); trails.has(k) ? trails.get(k).push(c) : trails.set(k, [c]); }
+  if (!trails.has(picked)) picked = '';
+  const pick = $('#map-pick'); pick.replaceChildren(el('option', {value: '', textContent: 'All radios'}), ...[...trails].map(([k, l]) => [k, label(srcType(l[0]), l[0].src)]).sort((a, b) => a[1].localeCompare(b[1])).map(([value, textContent]) => el('option', {value, textContent}))); pick.value = picked;
+  const popup = (m, s) => m.bindPopup(() => {
+    const c = s.c, d = el('div', {className: 'pop'}, idButton(srcType(c), c.src), el('span', {textContent: (s.n > 1 ? `${when(s.from)} to ${when(s.to)}, ${s.n} positions` : when(c.start)) + (c.tgt ? ', to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '')}), el('span', {textContent: c.lat.toFixed(5) + ', ' + c.lon.toFixed(5)}));
+    if (c.has_audio && may('recordings')) { const b = el('button', {textContent: 'Play'}); b.prepend(icon('play')); b.onclick = guard(() => play(c)); d.append(b); }
+    const k = radioKey(c); if (k !== picked && trails.get(k).length > 1 && mo.trail === 'picked') { const b = el('button', {textContent: 'Show its trail'}); b.onclick = () => choose(k); d.append(b); }
+    return d;
+  });
+  for (const [k, calls] of [...trails].sort((a, b) => (a[0] === picked) - (b[0] === picked))) {
+    const stops = stopsOf(calls), end = stops.at(-1), mine = k === picked, off = picked && !mine, color = end.c.emergency ? css('--bad') : css('--ok'), blue = css('--blue');
+    if (stops.length > 1 && (mo.trail === 'all' && !off || mo.trail === 'picked' && mine)) {
+      const old = i => mo.fade ? .25 + .75 * i / (stops.length - 1) : 1;
+      if (mo.line) {
+        const {legs, jumps} = legsOf(stops); let at = 0;
+        for (const j of jumps) L.polyline(j.map(ll), {color: blue, weight: 2, opacity: .45, dashArray: '1 8', interactive: false}).addTo(dots);
+        for (const leg of legs) { for (let i = 1; i < leg.length; i++) L.polyline([ll(leg[i - 1]), ll(leg[i])], {color: blue, weight: 4, opacity: .25 + .5 * old(at + i), interactive: false}).addTo(dots); if (leg.length > 1 && mo.move) L.polyline(leg.map(ll), {color: '#fff', weight: 2.5, opacity: .95, className: 'flow', interactive: false}).addTo(dots); at += leg.length; }
+      }
+      stops.slice(0, -1).forEach((s, i) => {
+        const hit = focus && focus.id && s.from <= focus.start && s.to >= focus.start; if (!mo.dots && !hit) return;
+        const m = L.circleMarker(ll(s), {radius: 5 * size, color: s.c.emergency ? css('--bad') : blue, weight: 2, opacity: old(i), fillColor: s.c.emergency ? css('--bad') : blue, fillOpacity: .5 * old(i)}).addTo(dots); popup(m, s);
+        if (mo.times) m.bindTooltip(new Date(s.to * 1000).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute: '2-digit'}), {permanent: true, direction: 'right', offset: [6, 0], className: 'when'});
+        if (hit && mine) target = m;
+      });
+    }
+    const m = L.circleMarker(ll(end), {radius: 9 * size, color, weight: 2, opacity: off ? .45 : 1, fillColor: color, fillOpacity: off ? .3 : .85}).addTo(dots); popup(m, end);
+    if (mo.tags) m.bindTooltip(label(srcType(end.c), end.c.src), {permanent: trails.size <= 25 || mine, direction: 'top', offset: [0, -8]});
+    m.on('click', () => { if (mo.trail === 'picked' && picked !== k && calls.length > 1) choose(k); });
+    if (focus && mine && !target) target = m;
+  }
+  arrows(); drawReplay();
+  const view = $('#map-filters').hours.value + '|' + picked, frame = picked ? trails.get(picked) : rows;
+  if (target) { map.setView(target.getLatLng(), Math.max(map.getZoom(), 15)); target.openPopup(); }
+  else if (frame.length && loadMap.view !== view) map.fitBounds(L.latLngBounds(frame.map(c => [c.lat, c.lon])).pad(.2), {maxZoom: 15});
+  focus = null; loadMap.view = rows.length ? view : null;
+  const n = picked ? trails.get(picked).length : rows.length;
+  $('#map-note').textContent = n ? `${n} position${n > 1 ? 's' : ''} from ${picked ? label(srcType(trails.get(picked)[0]), trails.get(picked)[0].src) : trails.size + ' radio' + (trails.size > 1 ? 's' : '')}` : 'No positions in this time range.';
+}
+// Small arrows say which way it went, also in a printout and for people who turned animations off.
+let arrowLayer;
+function arrows() {
+  arrowLayer?.remove(); arrowLayer = L.layerGroup(); if (!mo.line || mo.trail === 'off') return;
+  for (const [k, calls] of trails) {
+    if (mo.trail === 'picked' ? k !== picked : picked && k !== picked) continue;
+    for (const leg of legsOf(stopsOf(calls)).legs) for (let i = 1; i < leg.length; i++) {
+      const a = map.latLngToLayerPoint(ll(leg[i - 1])), b = map.latLngToLayerPoint(ll(leg[i])), long = a.distanceTo(b); if (long < 46) continue;
+      const turn = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI, i_ = el('i'); i_.style.transform = `rotate(${turn}deg)`;
+      L.marker(map.layerPointToLatLng(a.add(b).divideBy(2)), {icon: L.divIcon({className: 'arrow', html: i_, iconSize: [14, 14]}), interactive: false, keyboard: false}).addTo(arrowLayer);
+    }
+  }
+  arrowLayer.addTo(map);
+}
+function choose(k) { picked = k; loadMap.view = null; map.closePopup(); drawMap(); }
+$('#map-pick').onchange = e => choose(e.target.value);
+// Replay: the route squeezed into about ten seconds. Time spent standing still or silent is shortened.
+let way = [];
+function drawReplay() {
+  const stops = picked && mo.trail !== 'off' ? stopsOf(trails.get(picked)) : []; $('#replay').hidden = stops.length < 2; way = [];
+  if (stops.length < 2) return;
+  let t = 0; stops.forEach((s, i) => { if (i) t += .3 + Math.min(600, s.from - stops[i - 1].to) / 100 + Math.min(2000, L.latLng(ll(stops[i - 1])).distanceTo(ll(s))) / 1000; way.push({s, t}); });
+  for (const r of way) r.t /= t;
+  $('#rp-at').value = 1000; $('#rp-time').textContent = `${when(stops[0].from)} to ${when(stops.at(-1).to)}`;
+}
+function rideTo(f) {
+  const i = Math.max(1, way.findIndex(r => r.t >= f)), a = way[i - 1], b = way[i] || way.at(-1), g = b.t > a.t ? Math.min(1, Math.max(0, (f - a.t) / (b.t - a.t))) : 1;
+  const at = [a.s.c.lat + (b.s.c.lat - a.s.c.lat) * g, a.s.c.lon + (b.s.c.lon - a.s.c.lon) * g];
+  if (!rider) rider = L.circleMarker(at, {radius: 11, color: '#fff', weight: 3, fillColor: getComputedStyle(document.documentElement).getPropertyValue('--warn').trim(), fillOpacity: 1, interactive: false}).addTo(map); else rider.setLatLng(at);
+  if (!map.getBounds().contains(at)) map.panTo(at);
+  $('#rp-time').textContent = when(a.s.to + (b.s.from - a.s.to) * g); $('#rp-at').value = f * 1000;
+}
+function stopRide() { cancelAnimationFrame(riding); riding = 0; rider?.remove(); rider = null; $('#rp-go').replaceChildren(icon('play')); }
+$('#rp-go').onclick = () => {
+  if (riding) return stopRide(), drawReplay();
+  const long = Math.min(24000, Math.max(5000, way.length * 700)); let f0 = +$('#rp-at').value / 1000; if (f0 >= 1) f0 = 0; const t0 = performance.now() - f0 * long; $('#rp-go').replaceChildren(icon('pause'));
+  const tick = now => { const f = Math.min(1, (now - t0) / long); rideTo(f); if (f < 1) riding = requestAnimationFrame(tick); else { stopRide(); drawReplay(); } }; riding = requestAnimationFrame(tick);
+};
+$('#rp-at').oninput = e => { cancelAnimationFrame(riding); riding = 0; $('#rp-go').replaceChildren(icon('play')); rideTo(e.target.value / 1000); };
+const mapOpts = () => { for (const e of document.querySelectorAll('[data-o]')) e.type === 'checkbox' ? e.checked = mo[e.dataset.o] : e.value = mo[e.dataset.o]; };
+for (const e of document.querySelectorAll('[data-o]')) e.onchange = () => { mo[e.dataset.o] = e.type === 'checkbox' ? e.checked : e.value; try { localStorage.setItem('map', JSON.stringify(mo)); } catch {} drawMap(); };
+$('#map-reset').onclick = () => { mo = {...MAP0}; try { localStorage.removeItem('map'); } catch {} mapOpts(); drawMap(); }; mapOpts();
+document.addEventListener('click', e => { if (!e.target.closest('#map-opts')) $('#map-opts').open = false; });
+$('#map-filters').hours.onchange = () => { stopRide(); loadMap.open = false; later(); };
 $('#map-filters').onsubmit = e => e.preventDefault();
 
 // ---- live audio: frames of channel, slot, length, then 8 kHz mono PCM. Each channel is timed by itself and the browser mixes them.

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, core, hardware, incidents, mmdvm, passkeys, radio, reports, signaling, transcribe, users
+import alerts, audit, backup, core, hardware, health, incidents, mmdvm, passkeys, radio, recaps, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -61,6 +61,8 @@ def cleanup_loop():
             q("DELETE FROM texts WHERE call_id NOT IN (SELECT id FROM calls)")
             keep = {r["wav"] for r in q("SELECT wav FROM calls WHERE (keep OR " + incidents.HELD + ") AND wav IS NOT NULL")}
             q("DELETE FROM audit WHERE at<?", now - 730 * 86400)
+            if settings["log_days"]:
+                q("DELETE FROM recaps WHERE end<?", now - settings["log_days"] * 86400)
             files = sorted((e.stat().st_mtime, e.stat().st_size, os.path.relpath(e.path, REC)) for e in recordings()
                            if e.name.endswith(".wav") and not e.name.startswith("TEMP_"))
             total, limit = sum(f[1] for f in files), settings["max_gb"] * 1e9
@@ -371,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"),
+           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcripts": ("recordings", "transcript_status"),
            "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
            "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
@@ -381,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"),
             "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
             "/api/incidents/drop": ("incidents", "incident_drop"), "/api/incidents/remove": ("incidents", "incident_remove"),
+            "/api/transcribe/retry": ("admin", "transcribe_retry"), "/api/transcribe/skip": ("admin", "transcribe_skip"),
+            "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
             "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
             "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
             "/api/alerts/signin": ("admin", "alert_signin"), "/api/alerts/finish": ("admin", "alert_finish"), "/api/alerts/telegram": ("admin", "alert_telegram"),
@@ -493,14 +497,14 @@ class Handler(BaseHTTPRequestHandler):
         d = {"settings": shown_settings(self.role), "keys": shown_keys(self.role), "look": look(), "names": shown_names(self.role),
              "state": shown_state(self.role), "public": self.server.public,
              "me": {"id": me["id"], "name": me["name"], "role": self.role["name"], "admin": boss, "perms": self.role["perms"],
-                    "limited": users.limited(self.role), "password": bool(me["hash"]), "code": sessions[token_hash(self.token())]["proof"] == "code:"},
+                    "limited": users.limited(self.role), "password": bool(me["hash"]), "recaps": recaps.conf["on"], "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
         if boss:
             d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), claude=recaps.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -551,6 +555,17 @@ class Handler(BaseHTTPRequestHandler):
         r = q(f"SELECT {CALL_COLS} FROM calls WHERE wav IS NOT NULL AND chan=? AND {same} AND (start>? OR start=? AND id>?) AND {w} ORDER BY start,id LIMIT 1",
               c["chan"], *more, c["start"], c["start"], c["id"], *args)
         self.reply({"call": without_places(r, self.role)[0] if r else None})
+
+    def computer(self, a):
+        h = a.get("hours", [""])[0]
+        self.reply(health.shown(int(h) if h in ("1", "24", "168", "720", "2160") else 24, sum(e.stat().st_size for e in recordings())))
+
+    def transcript_status(self, _):
+        self.reply(transcribe.status(self.role))
+
+    def recap_list(self, a):
+        lo, hi = (int(x) if (x := a.get(k, ["0"])[0]).isdigit() and len(x) < 12 else 0 for k in ("from", "to"))
+        self.reply(recaps.listing(self.role, lo, hi or 2 ** 40))
 
     # ---- incidents
     def incident_list(self, _):
@@ -1149,6 +1164,14 @@ class Handler(BaseHTTPRequestHandler):
         transcribe.again()
         self.reply(transcribe.info())
 
+    def transcribe_retry(self, _):
+        transcribe.again()
+        self.reply({"ok": True})
+
+    def transcribe_skip(self, _):
+        transcribe.skip()
+        self.reply({"ok": True})
+
     def incident_save(self, b):
         self.reply({"id": incidents.save(b, self.user["name"])})
 
@@ -1167,6 +1190,22 @@ class Handler(BaseHTTPRequestHandler):
     def incident_remove(self, b):
         incidents.remove(b.get("id"))
         self.reply({"ok": True})
+
+    # ---- recaps by Claude
+    def recap(self, b):
+        self.reply(recaps.by_hand(b, self.role, self.user["name"]))
+
+    def claude_save(self, b):
+        recaps.save(b)
+        transcribe.again()
+        self.reply(recaps.shown())
+
+    def claude_forget(self, _):
+        recaps.forget_key()
+        self.reply(recaps.shown())
+
+    def claude_test(self, _):
+        self.reply(recaps.test())
 
     # ---- backup and restore
     def really(self, b):
@@ -1410,7 +1449,7 @@ def main():
     radio.modem.start()
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
-    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop):
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, recaps.loop, health.loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):
@@ -1420,6 +1459,7 @@ def main():
     log(f"ConvWatch on https://0.0.0.0:{PORT}")
     srv.serve_forever()
     radio.shutdown()
+    health.flush()
     if restore:
         backup.apply(*restore)
         log("restarting with the restored backup")
