@@ -46,8 +46,9 @@ packages() { # Only what is needed to run. Compilers come later, and only if thi
   mark step packages
   say "Installing system packages"
   if command -v dnf >/dev/null; then
-    dnf install -y -q git ca-certificates curl openssl python3 python3-cryptography usbutils util-linux hostname tar xz \
-      libusb1 libsndfile pulseaudio-libs libcurl expat openssl-libs ncurses-libs
+    # Small CentOS installs come with curl-minimal, which is enough and refuses to sit next to the full one.
+    dnf install -y -q git ca-certificates openssl python3 python3-cryptography usbutils util-linux hostname tar xz \
+      libusb1 libsndfile pulseaudio-libs expat openssl-libs ncurses-libs $(command -v curl >/dev/null || echo curl)
     return 0
   fi
   command -v apt-get >/dev/null || die "This installer supports Debian, Raspberry Pi OS, Ubuntu, Fedora and the CentOS family."

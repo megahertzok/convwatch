@@ -1,0 +1,67 @@
+# Compiles whisper.cpp, which turns calls into text on the ConvWatch computer itself, and puts it on a release together
+# with the speech models. ConvWatch only accepts files whose checksums are in speech.json.
+name: Speech
+on:
+  push:
+    paths: [".github/workflows/speech.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  TAG: speech-1
+  WHISPER: v1.9.6
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    steps:
+      - run: apt-get update -q && apt-get install -y -q git ca-certificates curl build-essential cmake xz-utils
+      - run: git clone -q --depth 1 --branch "$WHISPER" https://github.com/ggml-org/whisper.cpp w && git -C w rev-parse HEAD
+      - name: Compile once for any processor of this type, and once for newer ones
+        run: |
+          common="-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_CURL=OFF"
+          if [ "$(uname -m)" = aarch64 ]; then
+            plain="-DGGML_CPU_ARM_ARCH=armv8-a"; fast="-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"
+          else
+            plain="-DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF"
+            fast="-DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"
+          fi
+          mkdir -p out/speech
+          for v in plain fast; do
+            cmake -S w -B "b-$v" $common ${!v} -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" > /dev/null
+            cmake --build "b-$v" -j "$(nproc)" --target whisper-cli > /dev/null
+            cp "b-$v/bin/whisper-cli" "out/speech/whisper-$v"
+          done
+          strip out/speech/whisper-*; cp w/LICENSE out/speech/; ldd out/speech/whisper-plain
+        shell: bash
+      - name: Try it
+        run: |
+          for m in tiny.en-q5_1 base.en-q5_1 small.en-q5_1; do curl -fsSL --retry 3 -o "ggml-$m.bin" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin"; done
+          for v in plain fast; do for m in tiny.en base.en; do for ac in 0 640; do
+            echo "== $v $m audio context $ac"; time out/speech/whisper-$v -m ggml-$m-q5_1.bin -f w/samples/jfk.wav -l en -t 3 -ac $ac -dtw $m -nfa -ojf -of t 2> err.txt || cat err.txt
+          done; done; done
+          head -c 3500 t.json; grep -i "time" err.txt
+        shell: bash
+      - run: tar -C out --owner=0 --group=0 --sort=name -cJf "convwatch-speech-$(uname -m).tar.xz" speech && rm -rf out && mkdir out && mv convwatch-speech-*.tar.xz out/ && if [ "$(uname -m)" = x86_64 ]; then mv ggml-*.bin out/; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: out
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir out && mv in/*/* out/ && cd out && sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "$TAG is already published. Raise TAG to publish a new one."; exit 0; fi
+          gh release create "$TAG" * --target "$GITHUB_SHA" --latest=false --title "Speech to text ($WHISPER)" \
+            --notes "whisper.cpp $WHISPER (MIT license, https://github.com/ggml-org/whisper.cpp) compiled by GitHub, and the Whisper speech models by OpenAI (MIT license) in its format. ConvWatch downloads what it needs when someone turns on transcripts."

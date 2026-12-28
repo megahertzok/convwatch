@@ -44,6 +44,7 @@ jobs:
   try: # Installs the files the way a user's computer does, on systems other than the one that compiled them.
     needs: build
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
         image: ["debian:12", "debian:13", "ubuntu:24.04", "fedora:latest", "quay.io/centos/centos:stream10"]
