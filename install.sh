@@ -49,6 +49,7 @@ packages() { # Only what is needed to run. Compilers come later, and only if thi
     # Small CentOS installs come with curl-minimal, which is enough and refuses to sit next to the full one.
     dnf install -y -q git ca-certificates openssl python3 python3-cryptography usbutils util-linux hostname tar xz \
       libusb1 libsndfile pulseaudio-libs expat openssl-libs ncurses-libs $(command -v curl >/dev/null || echo curl)
+    [ -e /usr/lib64/libcrypto.so.3 ] || dnf install -y -q 'libcrypto.so.3()(64bit)' || true # newer Fedora has version 4 by default
     return 0
   fi
   command -v apt-get >/dev/null || die "This installer supports Debian, Raspberry Pi OS, Ubuntu, Fedora and the CentOS family."
