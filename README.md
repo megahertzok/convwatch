@@ -12,9 +12,12 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - Signaling log for the curious: P25 affiliations, registrations, status, data packets and raw hex
 - MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
 - Maps transmissions from radios that send GPS
+- Optional transcripts made on your own computer, searchable, that light up word by word during playback
+- Encryption watchdog and unknown radio flags, per channel and talkgroup
+- Optional alerts to Discord, Slack, Teams, Telegram, email and others, and a weekly summary
 - Decodes AES-256, DES and ADP (ARC4) calls when you load the key. Calls with an unknown key are logged and muted
 - Radio and talkgroup names, typed in or imported from CSV
-- Audio kept for a number of days or until the folder reaches a size, whichever comes first
+- Audio kept for a number of days or until the folder reaches a size, whichever comes first. Star what you want to keep forever
 - Finds an RTL-SDR dongle or MMDVM board, and repairs their drivers from the web page
 - Runs entirely on your own network. Remote access through Cloudflare is optional and off by default
 
@@ -30,6 +33,14 @@ The department, names and calls here are made up, and the radio traffic is simul
 **Playback:** a timeline of transmissions. Play or download a whole conversation.
 
 ![The Playback page with a timeline and a list of conversations](docs/playback.png)
+
+**Transcripts:** a ball hops along while the recording plays.
+
+![A call playing while its transcript lights up word by word](docs/transcript.png)
+
+**Reports:** the week at a glance.
+
+![The Reports page with a chart of busy hours](docs/reports.png)
 
 **Signaling log:** what radios send besides voice, with the raw data.
 
@@ -79,7 +90,7 @@ You do not need a Raspberry Pi. Any 64-bit Linux computer with systemd works, in
 |---|---|
 | Raspberry Pi 4 or 5, 64-bit Raspberry Pi OS | Supported. In use on a Pi 4 |
 | Ubuntu 24.04, Debian 12 or newer (Intel, AMD or ARM) | Supported. Installer tested on Ubuntu 24.04 |
-| CentOS Stream 10, Rocky 10, Alma 10, Fedora | The installer has a path for these, but nobody has tested it yet |
+| CentOS Stream 10, Rocky 10, Alma 10, Fedora | The decoder installs there in automatic tests. Nobody has run the whole thing on one yet |
 
 On Raspberry Pi OS, Debian or Ubuntu:
 
@@ -91,7 +102,8 @@ sudo convwatch/install.sh
 
 On CentOS Stream, Rocky, Alma or Fedora, use `sudo dnf install -y git` for the first line. The rest is the same.
 
-It asks for the administrator's username and password first, then shows its progress. Everyone else is added in the web page. The decoder is compiled on your computer, which is the slow part of the install.
+It asks for the administrator's username and password first, then shows its progress. Everyone else is added in the web page. The decoder is
+downloaded ready to run, which takes a minute or two. If that fails, your computer compiles it, which takes a Pi 4 half an hour or so.
 Then open `https://<its address>:8443`. The browser warns about the certificate because ConvWatch made its own.
 Accept it once, sign in, and add your channel under Settings, Channels.
 
@@ -169,7 +181,8 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   their key is loaded. Basic privacy plays when you set its key number (1 to 255) on the channel.
   Private alerts (Motorola calls them Call Alerts), radio checks and emergency alarms show in the call list. Text messages
   and locations show when the radios send them in a form the decoder reads. Motorola does not publish its alert format, so
-  this follows what other open source DMR projects agree on.
+  this follows what other open source DMR projects agree on. Remote monitor, radio disable and radio enable were confirmed
+  with captures from my own radios.
 - **P25 and DMR:** listens for both on the same frequency.
 - **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
@@ -226,6 +239,41 @@ The Playback page lays recordings out on a timeline, one row per talkgroup. Sele
 and it plays one transmission after another. Skip the silence or keep the pauses, change the speed, or let it keep going as
 new calls come in. Download one transmission, a conversation, or everything shown as a single file.
 From any single recording, **Play on from here** opens the same view at that call.
+
+Star a recording or a conversation to keep it forever. Cleanup never deletes it, whatever the storage limits say.
+
+## Transcripts
+
+Off until you turn them on under Settings, Watch and transcripts, for a whole channel or for single talkgroups. The words
+show in the call list, can be searched, and light up as the recording plays, with a ball hopping along. Select a word to
+jump to it. Words the computer was unsure about have a dotted line.
+
+They are made on your own computer by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Audio never leaves it. The
+first time, it downloads the program and a speech model (31 to 181 MB). Radio audio is hard to understand, so expect
+mistakes, and never rely on a transcript for anything that matters. English only. Radio decoding always comes first, so on a
+Pi the transcripts can lag behind when it is busy. The transcript of an encrypted call is stored in plain text, like its recording.
+
+## Watch rules and alerts
+
+Under Settings, Watch and transcripts, each channel has its own rules, and any talkgroup can differ from its channel:
+
+- **Encryption watchdog:** calls must be encrypted, encrypted with one certain key, or clear. Leave it off where it does not matter.
+- **Unknown radios:** flags radios that have no name yet. Name one and its flags go away.
+
+Flags show in the call list and on the Reports page. To be told right away, add a destination under Settings, Alerts:
+
+| Where | What you need |
+|---|---|
+| Discord, Slack, Google Chat | A webhook URL from the channel's settings |
+| Microsoft Teams | A webhook URL from its Workflows app |
+| Telegram | A bot, which takes a minute to make |
+| Email with Microsoft 365 or Google Workspace | One app registration in your admin console, then a normal sign-in. No mail server, relay or app password. ConvWatch can send as that account but cannot read its mail |
+| ntfy, Pushover | Their phone app |
+| Webhook | Anything that accepts JSON, such as Home Assistant or Node-RED |
+
+Each destination gets only what you pick: emergencies, the watchdog, unknown radios, radios being disabled or monitored
+remotely, a channel that stops working, or the weekly summary. Messages are text only and pass through that company's servers. They never carry audio or
+keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
 ## Users and roles
 
@@ -291,7 +339,12 @@ names, recordings and the call log live outside the code, so updates never touch
 ## Parts
 
 Decoding is done by [DSD-neo](https://github.com/arancormonk/dsd-neo) (GPL-3.0), built from a pinned version with the small patch in
-`decoder/`. RTL-SDR
+`decoder/`. GitHub compiles it in the open: the steps are in `.github/workflows/`, and the results are on the
+[releases page](https://github.com/megahertzok/convwatch/releases) together with the matching source. The installer only accepts files
+whose checksums are in this repository. To compile it yourself anyway, run `sudo CONVWATCH_COMPILE=1 convwatch/install.sh`.
+DSD-neo's own notes list parts with unclear or noncommercial licenses, so do not use this commercially without checking them.
+
+Transcripts use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models (both MIT). RTL-SDR
 support comes from [rtl-sdr](https://github.com/osmocom/rtl-sdr). Maps use [Leaflet](https://leafletjs.com) and
 [OpenStreetMap](https://www.openstreetmap.org/copyright).
 
@@ -303,7 +356,8 @@ sensible choices and there is no malice here, but review it yourself before you 
 
 **Your audio stays yours.** Nothing here copies, uploads or shares your audio, keys, logs or locations with any public
 service, archive or feed. There is no telemetry and no account. ConvWatch contacts the internet only to install and update
-itself, to load map images in your browser, and through the Cloudflare tunnel if you choose to turn one on. We are not the
+itself, to load map images in your browser, and for things you choose to turn on: alerts (text only), the one-time speech
+model download, and the Cloudflare tunnel. We are not the
 government. We like small government and personal privacy, and this is built that way.
 
 **Not affiliated with anyone.** ConvWatch is not connected to, endorsed by or a copy of GenWatch, Genesis or Motorola

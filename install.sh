@@ -42,23 +42,33 @@ open(p + ".tmp", "w").write(json.dumps(d)); os.chmod(p + ".tmp", 0o644); os.repl
 PY
 }
 
-packages() {
+packages() { # Only what is needed to run. Compilers come later, and only if this computer has to compile.
   mark step packages
   say "Installing system packages"
+  if command -v dnf >/dev/null; then
+    # Small CentOS installs come with curl-minimal, which is enough and refuses to sit next to the full one.
+    dnf install -y -q git ca-certificates openssl python3 python3-cryptography usbutils util-linux hostname tar xz \
+      libusb1 libsndfile pulseaudio-libs expat openssl-libs ncurses-libs $(command -v curl >/dev/null || echo curl)
+    [ -e /usr/lib64/libcrypto.so.3 ] || dnf install -y -q 'libcrypto.so.3()(64bit)' || true # newer Fedora has version 4 by default
+    return 0
+  fi
+  command -v apt-get >/dev/null || die "This installer supports Debian, Raspberry Pi OS, Ubuntu, Fedora and the CentOS family."
+  apt-get update -q
+  apt-get install -y -q git ca-certificates curl openssl python3 python3-cryptography usbutils xz-utils \
+    libusb-1.0-0 libsndfile1 libpulse0 libcurl4 libexpat1 libssl3 libncursesw6
+}
+
+build_packages() {
   if command -v dnf >/dev/null; then
     # CentOS Stream, Rocky, Alma and RHEL keep the SDR libraries in EPEL and CRB.
     if ! grep -qi fedora /etc/os-release || grep -q '^ID_LIKE' /etc/os-release; then
       dnf install -y -q epel-release dnf-plugins-core || true
       dnf config-manager --set-enabled crb || true
     fi
-    dnf install -y -q git ca-certificates curl openssl python3 python3-cryptography gcc gcc-c++ make cmake \
-      pkgconf-pkg-config libusb1-devel usbutils util-linux hostname
-    return 0
+    dnf install -y -q gcc gcc-c++ make cmake pkgconf-pkg-config libusb1-devel
+  else
+    apt-get install -y -q build-essential cmake pkg-config libusb-1.0-0-dev
   fi
-  command -v apt-get >/dev/null || die "This installer supports Debian, Raspberry Pi OS, Ubuntu, Fedora and the CentOS family."
-  apt-get update -q
-  apt-get install -y -q git ca-certificates curl openssl python3 python3-cryptography build-essential cmake pkg-config \
-    libusb-1.0-0-dev usbutils
 }
 
 fetch() { # url ref dir
@@ -72,8 +82,8 @@ jobs() { # Compiling needs about 1 GB of memory per job; a small Pi runs out wit
   local n=$((mb / 900)); [ "$n" -lt 1 ] && n=1; [ "$n" -gt "$cores" ] && n=$cores; echo "$n"
 }
 
-rtl_driver() { # [force]
-  if [ "${1:-}" = force ] || [ "$(cat $DSD/.rtl-ref 2>/dev/null)" != 2.0.3 ]; then
+rtl_build() {
+  if [ "$(cat $DSD/.rtl-ref 2>/dev/null)" != 2.0.3 ]; then
     mark step driver
     say "Building the RTL-SDR driver"
     rm -rf $BUILD/rtl-sdr && fetch $RTL_URL $RTL_REF $BUILD/rtl-sdr
@@ -83,6 +93,9 @@ rtl_driver() { # [force]
     cmake --install $BUILD/rtl-sdr/build >/dev/null
     echo 2.0.3 > $DSD/.rtl-ref
   fi
+}
+
+usb_rules() {
   mkdir -p /etc/modprobe.d /etc/udev/rules.d
   # Linux claims these dongles as TV tuners unless its driver is blocked.
   { printf 'blacklist %s\n' dvb_usb_rtl28xxu rtl2832_sdr rtl2832 rtl2830
@@ -128,8 +141,12 @@ decoder() {
   if [ "$(git -C $BUILD/dsd-neo rev-parse HEAD 2>/dev/null)" = "$DSD_REF" ]; then git -C $BUILD/dsd-neo checkout -q -f .
   else rm -rf $BUILD/dsd-neo && fetch $DSD_URL $DSD_REF $BUILD/dsd-neo; fi
   git -C $BUILD/dsd-neo apply "$HERE/decoder/signaling.patch"
-  # Whole-program optimization doubles the build time and memory, and makes every rebuild a full one.
-  sed -i 's/-DDSD_ENABLE_LTO=ON/-DDSD_ENABLE_LTO=OFF/' $BUILD/dsd-neo/tools/install_linux.sh
+  # Skipped: receivers ConvWatch does not use, and tests. When this computer compiles for itself, also whole-program
+  # optimization, which doubles the time and memory. A shared build keeps that, but must not be tuned to one processor.
+  local flags="-DDSD_ENABLE_LTO=OFF" mbe="-DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF"
+  if [ -n "${CW_BUNDLE:-}" ]; then flags="-DDSD_ENABLE_LTO=ON -DDSD_ENABLE_NATIVE=OFF"; mbe+=" -DMBELIB_ENABLE_NATIVE=OFF"; fi
+  sed -i -e "s/-DDSD_ENABLE_LTO=ON/$flags/" -e 's/-DDSD_ENABLE_SOAPYSDR=ON -DDSD_REQUIRE_SOAPYSDR=OFF/-DDSD_ENABLE_SOAPYSDR=OFF -DDSD_ENABLE_AIRSPY=OFF/' \
+    -e "s/^    -DBUILD_SHARED_LIBS=ON /    $mbe &/" $BUILD/dsd-neo/tools/install_linux.sh
   (cd $BUILD/dsd-neo && DSD_NEO_BUILD_JOBS=$(jobs) PKG_CONFIG_PATH=$DSD/lib/pkgconfig \
     tools/install_linux.sh --yes --prefix $DSD --deps-prefix $DSD --codec2 off)
   $DSD/bin/dsd-neo -h >/dev/null || die "The decoder was built but does not run."
@@ -145,6 +162,106 @@ native() { # Our own two small programs: several channels on one dongle, and ana
   gcc -O3 -ffast-math -I$DSD/include "$HERE/native/tuner.c" -o $HOME_DIR/bin/cwtuner -L$DSD/lib -Wl,-rpath,$DSD/lib -lrtlsdr -lm -lpthread
   gcc -O3 -ffast-math "$HERE/native/tones.c" -o $HOME_DIR/bin/cwtones -lm
   echo "$want" > $HOME_DIR/bin/.ref
+}
+
+bundle_ref() { echo "1 $(decoder_ref) $(native_ref)" | sha256sum | cut -c1-12; }
+
+have_all() {
+  [ "$(cat $DSD/.rtl-ref 2>/dev/null)" = 2.0.3 ] && [ "$(cat $DSD/.ref 2>/dev/null)" = "$(decoder_ref)" ] \
+    && [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$(native_ref)" ]
+}
+
+bundle_info() { # "file sha256 bytes url" of the copy GitHub compiled for this source and processor, or nothing
+  [ -z "${CONVWATCH_COMPILE:-}" ] && [ -f "$HERE/decoder/prebuilt.json" ] || return 0
+  python3 - "$HERE/decoder/prebuilt.json" "$(bundle_ref)" "$(uname -m)" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+b = d["files"].get(sys.argv[3])
+if d["ref"] == sys.argv[2] and b:
+    print(b["name"], b["sha256"], b["bytes"], f"{d['url']}/{b['name']}")
+PY
+}
+
+prebuilt() { # Download the compiled decoder. Any problem returns 1, and the caller compiles instead.
+  local name sum bytes url new=$HOME_DIR/new f pid
+  read -r name sum bytes url < <(bundle_info) || return 1
+  [ -n "$url" ] || return 1
+  mark step download
+  say "Downloading the decoder that GitHub compiled"
+  rm -rf $new; mkdir -p $new; f=$new/$name
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$f" "${CONVWATCH_BUNDLE_URL:-$url}" & pid=$!
+  while kill -0 $pid 2>/dev/null; do mark count "$(stat -c %s "$f" 2>/dev/null || echo 0)" "$bytes"; sleep 0.5; done
+  wait $pid || { echo "The download failed."; rm -rf $new; return 1; }
+  # The checksum comes with the source code, so a file swapped on the release page is refused.
+  echo "$sum  $f" | sha256sum -c --quiet || { echo "The download does not match its checksum."; rm -rf $new; return 1; }
+  tar -xJf "$f" -C $new --no-same-owner || { rm -rf $new; return 1; }
+  if ! LD_LIBRARY_PATH=$new/dsd-neo/lib $new/dsd-neo/bin/dsd-neo -h >/dev/null; then
+    echo "The downloaded decoder does not run on this system."; rm -rf $new; return 1
+  fi
+  rm -rf $DSD.old $HOME_DIR/bin.old
+  [ ! -d $DSD ] || mv $DSD $DSD.old
+  mv $new/dsd-neo $DSD
+  [ ! -d $HOME_DIR/bin ] || mv $HOME_DIR/bin $HOME_DIR/bin.old
+  mv $new/bin $HOME_DIR/bin
+  rm -rf $new $DSD.old $HOME_DIR/bin.old
+  have_all || return 1
+  echo "Decoder installed, checksum verified."
+}
+
+compile() {
+  echo "Compiling on this computer instead."
+  local steps="" # a failed download adds steps nobody planned for
+  [ "$(cat $DSD/.rtl-ref 2>/dev/null)" = 2.0.3 ] || steps+=" driver"
+  [ "$(cat $DSD/.ref 2>/dev/null)" = "$(decoder_ref)" ] || steps+=" decoder"
+  [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$(native_ref)" ] || steps+=" native"
+  mark before service "$steps"
+  build_packages; rtl_build; decoder; native
+}
+
+bundle() { # For GitHub Actions: compile a copy that runs on any computer of this type. bundle <folder>
+  local out=$1 arch; arch=$(uname -m)
+  export CW_BUNDLE=1
+  packages; build_packages; rm -rf $DSD $HOME_DIR/bin $BUILD; rtl_build; decoder; native
+  have_all || die "The build is incomplete."
+  mkdir -p "$out" $BUILD/pack
+  cp -a $DSD $BUILD/pack/dsd-neo; cp -a $HOME_DIR/bin $BUILD/pack/bin
+  rm -rf $BUILD/pack/dsd-neo/lib/*.a $BUILD/pack/dsd-neo/lib/cmake $BUILD/pack/dsd-neo/lib/pkgconfig
+  for f in $BUILD/pack/dsd-neo/bin/rtl_*; do case $f in *rtl_eeprom|*rtl_test) ;; *) rm -f $f ;; esac; done
+  strip --strip-unneeded $BUILD/pack/dsd-neo/bin/* $BUILD/pack/dsd-neo/lib/*.so.*.* $BUILD/pack/bin/cw* 2>/dev/null || true
+  cp $BUILD/rtl-sdr/COPYING $BUILD/pack/dsd-neo/share/doc/rtl-sdr-COPYING
+  printf 'Compiled for ConvWatch from https://github.com/megahertzok/convwatch\nThe complete matching source is convwatch-decoder-source.tar.xz on the same release page.\n' > $BUILD/pack/dsd-neo/share/doc/SOURCE
+  tar -C $BUILD/pack --owner=0 --group=0 --sort=name -cJf "$out/convwatch-decoder-$arch.tar.xz" dsd-neo bin
+  # The GPL asks for the source next to the program: theirs with our patch applied, plus our own.
+  rm -rf $BUILD/src; mkdir -p $BUILD/src
+  # Left out: its tests (which this build does not compile, and whose recordings have no clear license), and phone files.
+  git -C $BUILD/dsd-neo ls-files -z -- ':!tests' ':!images' ':!android' | tar -C $BUILD/dsd-neo --null -T - -cf - | (mkdir $BUILD/src/dsd-neo && tar -C $BUILD/src/dsd-neo -xf -)
+  for f in rtl-sdr dsd-neo/build/install-linux/{deps-src/mbelib-neo,_deps/dsd_pffft-src,_deps/dsd_tetra_crypto-src}; do cp -a $BUILD/$f $BUILD/src/; done
+  find $BUILD/src -name .git -prune -exec rm -rf {} +; rm -rf $BUILD/src/rtl-sdr/build
+  cp -a "$HERE/native" "$HERE/decoder" "$HERE/install.sh" $BUILD/src/
+  tar -C $BUILD --owner=0 --group=0 --sort=name -cJf "$out/convwatch-decoder-source.tar.xz" --transform 's/^src/convwatch-decoder-source/' src
+  bundle_ref > "$out/ref"
+}
+
+prebuilt_json() { # folder url: what decoder/prebuilt.json holds
+  python3 - "$1" "$2" "$(bundle_ref)" <<'PY'
+import glob, hashlib, json, os, sys
+folder, url, ref = sys.argv[1:]
+files = {}
+for p in sorted(glob.glob(folder + "/convwatch-decoder-*.tar.xz")):
+    arch = os.path.basename(p)[len("convwatch-decoder-"):-len(".tar.xz")]
+    if arch != "source":
+        files[arch] = {"name": os.path.basename(p), "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest(), "bytes": os.path.getsize(p)}
+print(json.dumps({"ref": ref, "url": url, "files": files}, indent=1))
+PY
+}
+
+bundle_try() { # Install a fresh build the way a user's computer would.
+  local out; out=$(readlink -f "$1")
+  packages
+  prebuilt_json "$out" "file://$out" > "$HERE/decoder/prebuilt.json"
+  prebuilt || die "The compiled decoder does not install here."
+  have_all || die "The compiled decoder does not match the source."
+  if ldd $DSD/bin/dsd-neo $HOME_DIR/bin/cwtuner $HOME_DIR/bin/cwtones | grep "not found"; then die "Libraries are missing."; fi
 }
 
 backup() { # Before a new version first runs: settings, users, keys and the call log. Recordings are never touched.
@@ -361,11 +478,17 @@ update() {
 
 plan() { # Only the steps that have something to do, so the percentage means something.
   local steps=packages
-  [ "$(cat $DSD/.rtl-ref 2>/dev/null)" = 2.0.3 ] || steps+=" driver"
-  [ "$(cat $DSD/.ref 2>/dev/null)" = "$(decoder_ref)" ] || steps+=" decoder"
-  [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$(native_ref)" ] || steps+=" native"
+  if ! have_all; then
+    if [ -n "$(bundle_info)" ]; then steps+=" download"; else
+      [ "$(cat $DSD/.rtl-ref 2>/dev/null)" = 2.0.3 ] || steps+=" driver"
+      [ "$(cat $DSD/.ref 2>/dev/null)" = "$(decoder_ref)" ] || steps+=" decoder"
+      [ "$(cat $HOME_DIR/bin/.ref 2>/dev/null)" = "$(native_ref)" ] || steps+=" native"
+    fi
+  fi
   mark more "$steps service restart"
 }
+
+programs() { have_all || prebuilt || compile; }
 
 restart() {
   mark step restart
@@ -373,7 +496,7 @@ restart() {
   systemctl restart convwatch convwatch-admin.path
 }
 
-apply() { plan; packages; rtl_driver; decoder; native; backup; service; restart; }
+apply() { plan; packages; programs; usb_rules; backup; service; restart; }
 
 serial_setup() {
   mark plan serial; mark step serial
@@ -468,10 +591,16 @@ case "${1:-install}" in
   do-check) check ;;
   do-rollback) rollback ;;
   do-rtl-driver)
-    if tv_holds && [ -f $DSD/.rtl-ref ]; then rtl_driver; systemctl restart convwatch; exit 0; fi # nothing to rebuild
-    mark plan packages driver restart; packages; systemctl stop convwatch || true; rtl_driver force; decoder; native; mark step restart; systemctl start convwatch ;;
+    if tv_holds && [ -f $DSD/.rtl-ref ]; then usb_rules; systemctl restart convwatch; exit 0; fi # nothing to rebuild
+    mark plan packages driver restart; packages; systemctl stop convwatch || true
+    rm -f $DSD/.rtl-ref; programs; usb_rules; mark step restart; systemctl start convwatch ;;
   do-serial-setup) serial_setup ;;
   do-tunnel-on) tunnel_on ;;
   do-tunnel-off) tunnel_off ;;
+  # For .github/workflows/decoder.yml
+  bundle-ref) bundle_ref ;;
+  bundle) bundle "$2" ;;
+  prebuilt-json) prebuilt_json "$2" "$3" ;;
+  bundle-try) bundle_try "$2" ;;
   *) die "Unknown task: $1" ;;
 esac

@@ -6,13 +6,13 @@ ordinary output, kept in log.txt. How long each step took is remembered, so the 
 """
 import collections, json, os, re, select, shutil, signal, sys, time
 
-TITLES = {"github": "Check GitHub", "packages": "System packages", "driver": "RTL-SDR driver", "decoder": "Compile the decoder",
+TITLES = {"github": "Check GitHub", "packages": "System packages", "driver": "RTL-SDR driver", "decoder": "Compile the decoder", "download": "Download the decoder",
           "native": "Scanner and tone decoder", "backup": "Back up settings and call log", "service": "Set up the service",
           "restart": "Restart ConvWatch", "back": "Put the earlier version back", "serial": "Serial port", "tunnel": "Cloudflare tunnel"}
 HEAD = {"install": "Installing", "update": "Updating", "check": "Checking for updates", "rollback": "Going back a version",
         "rtl-driver": "Repairing the receiver driver", "serial-setup": "Setting up the serial port", "tunnel-on": "Starting the tunnel",
         "tunnel-off": "Turning off the tunnel"}
-GUESS = {"github": 3, "packages": 45, "driver": 40, "native": 6, "backup": 3, "service": 5, "restart": 8}  # seconds, for a first run
+GUESS = {"github": 3, "packages": 45, "driver": 40, "native": 6, "download": 10, "backup": 3, "service": 5, "restart": 8}  # seconds, for a first run
 
 
 def guess(step):
@@ -44,6 +44,11 @@ class Progress:
                 if self.now not in self.steps:  # not foreseen: it belongs before whatever is still to come
                     at = next((i for i, s in enumerate(self.steps) if s not in self.took), len(self.steps))
                     self.steps.insert(at, self.now)
+            elif word == "before" and rest:
+                at = self.steps.index(rest[0]) if rest[0] in self.steps else len(self.steps)
+                self.steps[at:at] = [s for s in rest[1:] if s not in self.steps]
+            elif word == "count":
+                self.count = (int(rest[0]), int(rest[1]))
             elif word == "exit":
                 self.finish()
                 self.code = int(rest[0])
@@ -73,6 +78,9 @@ class Progress:
             if a - a0 >= max(5, b * 0.04):  # measured beats guessed
                 return done, (time.time() - t0) / (a - a0) * (b - a) + 5
             return done, max(expect - spent, expect * (1 - done))
+        if self.now == "download" and self.count:
+            a, b = self.count
+            return min(0.97, a / max(b, 1)), spent / max(a, 1) * (b - a) + 1 if a > b * 0.03 else expect
         f = min(0.95, spent / expect)
         return (min(f, 0.05), max(expect - spent, expect * 0.3)) if self.now == "decoder" else (f, max(expect - spent, 1))
 
@@ -83,12 +91,12 @@ class Progress:
         if self.now:
             f, more = self.part()
             left += more
-            done += f * more / max(0.05, 1 - f) if self.now == "decoder" and self.count and self.runs > 1 else f * self.expect(self.now)
+            done += f * more / max(0.05, 1 - f) if self.now == "download" or self.now == "decoder" and self.count and self.runs > 1 else f * self.expect(self.now)
             total = done + left
         pct = 0 if self.open else min(99, 100 * done / max(total, 1))
         self.best = 100 if self.code == 0 else max(self.best, pct)  # a bar that moves backward helps nobody
         return {"action": self.action, "pct": int(self.best), "left": None if self.open else round(left), "step": self.now, "time": int(time.time()),
-                "count": self.count if self.now == "decoder" and self.runs > 1 else None, "done": self.code is not None,
+                "count": self.count if self.now == "download" or self.now == "decoder" and self.runs > 1 else None, "done": self.code is not None,
                 "steps": [{"id": s, "title": TITLES.get(s, s), "took": round(self.took[s]) if s in self.took else None} for s in self.steps]}
 
 
@@ -138,7 +146,7 @@ class Screen:
             if x["took"] is not None:
                 rows.append("  " + self.paint("32", ok) + f" {name:<32}" + self.paint("2", span(x["took"]) if x["took"] else ""))
             elif x["id"] == s["step"]:
-                note = f"{s['count'][0]} of {s['count'][1]} files" if s["count"] else ""
+                note = "" if not s["count"] else "{:.1f} of {:.1f} MB".format(*(n / 1e6 for n in s["count"])) if s["step"] == "download" else "{} of {} files".format(*s["count"])
                 rows.append("  " + (self.paint("31", no) if failed else self.paint("36", spin[self.tick % len(spin)])) + " " + self.paint("1", f"{name:<32}") + self.paint("2", note))
             else:
                 rows.append(self.paint("2", f"  {dot} {name}"))

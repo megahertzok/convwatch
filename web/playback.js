@@ -16,9 +16,10 @@ function range() {
 async function loadTimeline() {
   await loadTalkgroupList();
   const [from, to] = range(), playing = queue && reel[queue.at]?.id;
-  const rows = await api('timeline?' + new URLSearchParams({from, to, chan: pf.chan.value, tg: pf.tg.value, radio: pf.radio.value}));
-  if (rows.length === reel.length && rows.at(-1)?.id === reel.at(-1)?.id && rows[0]?.id === reel[0]?.id && loadTimeline.names === JSON.stringify(names)) return;
-  loadTimeline.names = JSON.stringify(names);
+  const rows = await api('timeline?' + new URLSearchParams({from, to, chan: pf.chan.value, tg: pf.tg.value, radio: pf.radio.value, say: pf.say.value}));
+  wordsArrived(rows); const said = rows.reduce((n, c) => n + (c.text || '').length + c.keep, 0);
+  if (said === loadTimeline.said && rows.length === reel.length && rows.at(-1)?.id === reel.at(-1)?.id && rows[0]?.id === reel[0]?.id && loadTimeline.names === JSON.stringify(names)) return;
+  loadTimeline.names = JSON.stringify(names); loadTimeline.said = said;
   reel = rows; lanes = [...new Set(rows.map(laneOf))].sort((a, b) => laneName(a).localeCompare(laneName(b)));
   if (rows.length) { const pad = Math.max(5, (endOf(rows.at(-1)) - rows[0].start) * .02); span = [rows[0].start - pad, Math.max(...rows.slice(-20).map(endOf)) + pad]; }
   if (playing) { const i = rows.findIndex(c => c.id === playing); if (i < 0) stopQueue(); else queue.at = i; }
@@ -59,8 +60,8 @@ function drawReel() {
     const b = el('button', {type: 'button'}, icon('play'), 'Play this conversation'); b.onclick = guard(() => start(first, j));
     const save = el('a', {className: 'btn', href: bundle(talk), download: ''}, icon('down'), 'Download'); save.title = 'The whole conversation as one audio file';
     const lens = talk.reduce((n, c) => n + (c.ms || 0), 0);
-    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, save, b)),
-      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)})); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, get); }));
+    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), save, b)),
+      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)}), quote(c)); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, ...(c.flags ? [el('span', {className: 'tag t-no', textContent: c.flags.split(',').map(f => FLAGS[f]).join(', ')})] : []), get); }));
     out.push(box); i = j;
   }
   $('#pb-list').replaceChildren(...out.reverse());  // newest conversation on top, each one read downward

@@ -5,15 +5,15 @@ Two listeners: HTTPS on the local network (username and password), and plain HTT
 (passkeys and one-time codes only, with no access to keys, users or system tasks). Keys, settings, recordings and the call
 log live in the data directory, never in the source tree. See radio.py for receiving, users.py for who may do what.
 """
-import array, base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, ssl, sys, tempfile, threading, time, wave
+import base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, ssl, sys, tempfile, threading, time, wave
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import core, hardware, mmdvm, passkeys, radio, signaling, users
+import alerts, core, hardware, mmdvm, passkeys, radio, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
-                  lock, log, names, number, q, read_json, save_keys, settings, store_settings, write_private)
+                  lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
 APP = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("CONVWATCH_PORT", "8443"))
@@ -25,13 +25,6 @@ ADMIN_ACTIONS = ("check", "update", "rtl-driver", "serial-setup", "reboot", "tun
 
 
 # ---------------------------------------------------------------- recordings and storage
-def rec_path(name):
-    if not re.fullmatch(r"(\d{1,4}/)?[^/]+\.wav", name or ""):  # channels after the first have their own numbered folder
-        return None
-    p = os.path.join(REC, name)
-    return p if os.path.isfile(p) else None
-
-
 def recordings():
     for e in os.scandir(REC):
         if e.is_dir():
@@ -46,22 +39,6 @@ def remove_wav(name):
         os.remove(p)
 
 
-def plain_audio(path):
-    """A recording as 8 kHz mono 16-bit samples, whatever the decoder wrote."""
-    try:
-        with wave.open(path, "rb") as f:
-            width, channels, rate, data = f.getsampwidth(), f.getnchannels(), f.getframerate(), f.readframes(f.getnframes())
-    except (wave.Error, EOFError, OSError):
-        return b""
-    if width != 2:
-        return b""
-    step = max(1, rate // 8000) * channels
-    if step == 1:
-        return data
-    x = array.array("h", data[:len(data) // 2 * 2])
-    return array.array("h", (sum(x[i:i + step]) // step for i in range(0, len(x) - step + 1, step))).tobytes()
-
-
 tidy = threading.Event()
 
 
@@ -70,17 +47,19 @@ def cleanup_loop():
         try:
             now = int(time.time())
             if settings["audio_days"]:
-                for r in q("SELECT id,wav FROM calls WHERE wav IS NOT NULL AND start<?",
+                for r in q("SELECT id,wav FROM calls WHERE wav IS NOT NULL AND NOT keep AND start<?",
                            now - settings["audio_days"] * 86400):
                     remove_wav(r["wav"])
                     q("UPDATE calls SET wav=NULL WHERE id=?", r["id"])
             if settings["log_days"]:
-                q("DELETE FROM calls WHERE wav IS NULL AND start<?", now - settings["log_days"] * 86400)
+                q("DELETE FROM calls WHERE wav IS NULL AND NOT keep AND start<?", now - settings["log_days"] * 86400)
             for e in recordings():  # left half-written by a power loss
                 if e.name.startswith("TEMP_") and e.stat().st_mtime < now - 86400:
                     os.remove(e.path)
             q("DELETE FROM frames WHERE last<?", now - settings["signal_days"] * 86400)
             q("DELETE FROM frames WHERE id<=(SELECT MAX(id) FROM frames)-200000")
+            q("DELETE FROM texts WHERE call_id NOT IN (SELECT id FROM calls)")
+            keep = {r["wav"] for r in q("SELECT wav FROM calls WHERE keep AND wav IS NOT NULL")}
             files = sorted((e.stat().st_mtime, e.stat().st_size, os.path.relpath(e.path, REC)) for e in recordings()
                            if e.name.endswith(".wav") and not e.name.startswith("TEMP_"))
             total, limit = sum(f[1] for f in files), settings["max_gb"] * 1e9
@@ -88,6 +67,8 @@ def cleanup_loop():
             for _, size, name in files:
                 if total <= limit and free > 1e9:
                     break
+                if name in keep:
+                    continue
                 remove_wav(name)
                 q("UPDATE calls SET wav=NULL WHERE wav=?", name)
                 total, free = total - size, free + size
@@ -189,7 +170,7 @@ def ask_admin(action):
 
 # ---------------------------------------------------------------- web
 CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms," \
-            "to_radio,sig,status,times,lat,lon,chan"
+            "to_radio,sig,status,times,lat,lon,chan,flags,keep,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
 # A finished call that nothing could be made of: encrypted without its key, or no ID and no audio. "ms" stays set after audio expires.
 UNDECODED = "(kind NOT IN ('signal','data','control') AND ms IS NULL AND (enc OR (NOT src AND NOT tgt)))"
 
@@ -216,10 +197,14 @@ def call_filter(a, role):
         args.append(int(g("chan")))
     extra = {"signal": "kind='signal'", "location": "lat IS NOT NULL", "analog": "kind='analog'", "emergency": "emergency=1",
              "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL", "nokey": UNDECODED, "private": "kind='private'",
-             "group": "kind='group'", "data": "kind IN ('data','control')"}.get(g("type"))
+             "kept": "keep=1", "flagged": "flags!=''", "text": "id IN (SELECT call_id FROM texts WHERE text!='')", "group": "kind='group'", "data": "kind IN ('data','control')"}.get(g("type"))
     where.append(extra or "1=1")
     if extra != UNDECODED:
         where.append("NOT " + UNDECODED)
+    if g("say"):  # every word has to be in there, in any order
+        words = g("say").split()[:8] if users.may(role, "recordings") else []
+        where.append("id IN (SELECT call_id FROM texts WHERE " + " AND ".join(["text LIKE ? ESCAPE '!'"] * len(words)) + ")" if words else "0")
+        args += ["%" + re.sub(r"([!%_])", r"!\1", x) + "%" for x in words]
     if g("before").isdigit():
         where.append("id<?")
         args.append(int(g("before")))
@@ -267,6 +252,10 @@ def release_notes(path):
 
 
 def without_places(rows, role):
+    """Blank what a role may not see: positions, and what was said."""
+    if not users.may(role, "recordings"):
+        for r in rows:
+            r.pop("text", None)
     if not users.may(role, "locations"):
         for r in rows:
             r["lat"] = r["lon"] = None
@@ -370,17 +359,20 @@ class Handler(BaseHTTPRequestHandler):
 
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
-              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
               "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/listen": ("live", "listen"),
+           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
            "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware")}
     POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
-            "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
+            "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"), "/api/transcribe": ("admin", "transcribe"),
+            "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
+            "/api/alerts/signin": ("admin", "alert_signin"), "/api/alerts/finish": ("admin", "alert_finish"), "/api/alerts/telegram": ("admin", "alert_telegram"),
+            "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
             "/api/channels": ("admin", "save_channel"), "/api/channels/remove": ("admin", "remove_channel"), "/api/channels/pause": ("admin", "pause_channel"),
             "/api/receivers": ("admin", "save_receiver"), "/api/receivers/remove": ("admin", "remove_receiver"),
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
@@ -390,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dongles/finish": ("admin", "dongles_finish"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
             "/api/users": ("admin", "user_save"), "/api/users/remove": ("admin", "user_remove"), "/api/users/signout": ("admin", "user_signout"),
             "/api/roles": ("admin", "role_save"), "/api/roles/remove": ("admin", "role_remove")}
-    LOCAL_ONLY = {"/api/dongles", "/api/dongles/serial", "/api/dongles/finish", "/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
+    LOCAL_ONLY = {"/api/alerts", "/api/alerts/remove", "/api/alerts/signin", "/api/alerts/finish", "/api/alerts/telegram", "/api/dongles", "/api/dongles/serial", "/api/dongles/finish", "/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
                   "/api/users", "/api/users/remove", "/api/roles", "/api/roles/remove"}
 
     def allowed(self, need):
@@ -484,7 +476,8 @@ class Handler(BaseHTTPRequestHandler):
             d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
-                     plan=radio.describe(settings["channels"], settings["receivers"]))
+                     alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
+                     speech=transcribe.info(), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -497,11 +490,27 @@ class Handler(BaseHTTPRequestHandler):
     def timeline(self, a):
         """Recorded transmissions in the order they happened."""
         lo, hi = (a.get(k, ["0"])[0] for k in ("from", "to"))
-        w, args = call_filter({k: v for k, v in a.items() if k in ("radio", "tg", "chan")}, self.role)
-        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan FROM calls WHERE wav IS NOT NULL
+        w, args = call_filter({k: v for k, v in a.items() if k in ("radio", "tg", "chan", "say")}, self.role)
+        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,
+            (SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE wav IS NOT NULL
             AND start>=? AND start<? AND {w} ORDER BY start DESC,id DESC LIMIT 3000""",
                  int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) else 2 ** 40, *args)
         self.reply(rows[::-1])
+
+    def words(self, a):
+        """What was said in one call, word by word with times, for following along."""
+        w, args = users.visible(self.role)
+        i = a.get("id", [""])[0]
+        r = q(f"SELECT words FROM texts WHERE call_id=(SELECT id FROM calls WHERE id=? AND {w})", int(i), *args) if i.isdigit() and len(i) < 16 else []
+        self.reply(json.loads(r[0]["words"]) if r and r[0]["words"] else [])
+
+    def report(self, a):
+        lo, hi = (a.get(k, ["0"])[0] for k in ("from", "to"))
+        lo, hi = (int(x) if x.isdigit() and len(x) < 12 else 0 for x in (lo, hi))
+        if not lo < hi <= lo + 400 * 86400:
+            return self.reply({"error": "Choose a start before the end, at most a year apart."}, code=400)
+        w, args = users.visible(self.role)
+        self.reply(reports.summary(lo, hi, w, args, UNDECODED, shown_names(self.role)))
 
     MOST = 500  # transmissions in one download
 
@@ -563,7 +572,7 @@ class Handler(BaseHTTPRequestHandler):
         hours = a.get("hours", ["24"])[0]
         since = time.time() - (int(hours) if hours.isdigit() and len(hours) < 6 else 24) * 3600
         w, args = call_filter({"radio": a.get("radio", [""])}, self.role)
-        self.reply(q(f"SELECT {CALL_COLS} FROM calls WHERE lat IS NOT NULL AND start>=? AND {w} ORDER BY id DESC LIMIT 2000", int(since), *args))
+        self.reply(without_places(q(f"SELECT {CALL_COLS} FROM calls WHERE lat IS NOT NULL AND start>=? AND {w} ORDER BY id DESC LIMIT 2000", int(since), *args), self.role))
 
     def signal_rows(self, a, limit):
         g = lambda k: a.get(k, [""])[0].strip()
@@ -650,6 +659,7 @@ class Handler(BaseHTTPRequestHandler):
                                            now - 23 * 3600, *args)}
         r["hours"] = [[h, hours.get(h, 0)] for h in range(now - 23 * 3600, now + 1, 3600)]
         if self.role.get("admin"):
+            r["kept"] = sum(os.path.getsize(p) for x in q("SELECT wav FROM calls WHERE keep AND wav IS NOT NULL") if (p := rec_path(x["wav"])))
             r["muted"] = q(f"SELECT COUNT(*) AS n FROM calls WHERE start>=? AND {UNDECODED}", midnight)[0]["n"]
             r.update(used=sum(e.stat().st_size for e in recordings()), free=shutil.disk_usage(REC).free)
         self.reply(r)
@@ -665,8 +675,8 @@ class Handler(BaseHTTPRequestHandler):
         c = csv.writer(out)
         c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
                     "encrypted", "algorithm", "key_id", "key_name", "nac", "color_code", "slot", "tone", "protocol",
-                    "frequency_mhz", "recording", "detail", "status", "latitude", "longitude", "channel"])
-        for r in without_places(q(f"SELECT * FROM calls WHERE {w} ORDER BY id DESC", *args), self.role):
+                    "frequency_mhz", "recording", "detail", "status", "latitude", "longitude", "channel", "flags", "kept", "transcript"])
+        for r in without_places(q(f"SELECT *,(SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE {w} ORDER BY id DESC", *args), self.role):
             mdc = r["proto"] == "Analog"
             who = n["radio"] if r["to_radio"] else n["tg"]
             c.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["start"])),
@@ -677,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                         safe(keys.get(f"{r['kid'] or 0:04X}", {}).get("label", "") if r["enc"] else ""),
                         "" if r["nac"] is None else f"{r['nac']:03X}", r["cc"], r["slot"], r["tone"], r["proto"],
                         "" if not r["freq"] else r["freq"] / 1e6,
-                        r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"], safe(chans.get(r["chan"], ""))])
+                        r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"], safe(chans.get(r["chan"], "")), r["flags"], r["keep"], safe(r.get("text") or "")])
         self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
 
     def wav(self, cid, download):
@@ -971,6 +981,8 @@ class Handler(BaseHTTPRequestHandler):
             store_settings(clean_settings(b))
         radio.apply()
         tidy.set()
+        if "speech_model" in b:
+            transcribe.again()
         self.reply(settings)
 
     def tunnel(self, b):
@@ -1021,6 +1033,8 @@ class Handler(BaseHTTPRequestHandler):
             q(f"INSERT OR REPLACE INTO {NAME_TYPES[t]} VALUES(?,?,?)", t, i, name)
         else:
             q(f"DELETE FROM {NAME_TYPES[t]} WHERE type=? AND id=?", t, i)
+        if name:
+            alerts.named(t, [i])
         self.reply({"ok": True})
 
     def delete_call(self, b):
@@ -1028,7 +1042,56 @@ class Handler(BaseHTTPRequestHandler):
         for r in q("SELECT wav FROM calls WHERE id=?", i):
             remove_wav(r["wav"])
         q("DELETE FROM calls WHERE id=?", i)
+        q("DELETE FROM texts WHERE call_id=?", i)
         self.reply({"ok": True})
+
+    def keep(self, b):
+        """Star calls, so no cleanup removes them, or take the star off again."""
+        ids = [int(i) for i in (b.get("ids") or [])[:self.MOST] if str(i).isdigit()]
+        w, args = users.visible(self.role)
+        q(f"UPDATE calls SET keep=? WHERE id IN ({users.marks(ids)}) AND {w}", int(bool(b.get("on"))), *ids, *args)
+        live.send({"t": "calls"})
+        self.reply({"ok": True})
+
+    def transcribe(self, b):
+        ids = [int(i) for i in (b.get("ids") or [])[:self.MOST] if str(i).isdigit()]
+        for r in q(f"SELECT id FROM calls WHERE id IN ({users.marks(ids)}) AND wav IS NOT NULL ORDER BY id", *ids):
+            transcribe.add(r["id"], True)
+        transcribe.again()
+        self.reply(transcribe.info())
+
+    # ---- watching and alerts
+    def save_watch(self, b):
+        chan = number(b.get("chan"), 1, 2 ** 31, "Channel", int)
+        with lock:
+            store_settings({**settings, "watch": {**{k: v for k, v in settings["watch"].items() if any(str(c["id"]) == k for c in settings["channels"])},
+                                                  str(chan): alerts.clean_watch(b.get("rule") or {})}})
+        transcribe.again()
+        self.reply({"ok": True})
+
+    def alert_save(self, b):
+        self.reply({"id": alerts.save_place(b)})
+
+    def alert_remove(self, b):
+        alerts.remove_place(b.get("id"))
+        self.reply({"ok": True})
+
+    def alert_test(self, b):
+        alerts.test(b.get("id"))
+        self.reply({"ok": True})
+
+    def alert_signin(self, b):
+        p = alerts.find(b.get("id"))
+        try:
+            self.reply(alerts.sign_in(p, bool(b.get("code", True))))
+        except alerts.Failed as e:
+            raise Bad("The sign-in could not start. " + str(e))
+
+    def alert_finish(self, b):
+        self.reply({"done": alerts.sign_in_check(alerts.find(b.get("id")), b.get("address", ""))})
+
+    def alert_telegram(self, b):
+        self.reply(alerts.telegram_chats(b.get("token"), b.get("id")))
 
     def admin(self, b):
         ask_admin(b.get("action"))
@@ -1112,6 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
             for table, *row in good:
                 db.execute(f"INSERT OR REPLACE INTO {table} VALUES(?,?,?)", row)
             db.execute("COMMIT")
+        for t in ("radio", "mdc"):
+            alerts.named(t, [i for _, k, i, _ in good if k == t])
         self.reply({"added": len(good), "skipped": skipped})
 
     def save_logo(self, b):
@@ -1195,7 +1260,9 @@ def main():
     public.public = True
     threading.Thread(target=public.serve_forever, daemon=True).start()
     radio.modem.start()
-    for fn in (radio.apply, radio.pause_loop, cleanup_loop):
+    alerts.start(radio.trouble, radio.active)
+    reports.start(UNDECODED)
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):

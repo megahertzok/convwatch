@@ -2,6 +2,18 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.8 (2026-12-28)
+
+- New: updates and installs download the decoder, compiled by GitHub, instead of compiling it for half an hour. Your computer still compiles it if the download fails or does not match its checksum.
+- New: encryption watchdog. Set per channel and talkgroup whether calls must be encrypted, encrypted with one key, or clear, and calls that break the rule are flagged.
+- New: flag radios that have no name yet, per channel and talkgroup.
+- New: transcripts, per channel and talkgroup, off until you turn them on. They are made on this computer, can be searched, and light up word by word during playback.
+- New: alerts to Discord, Slack, Microsoft Teams, Google Chat, Telegram, ntfy, Pushover or a webhook, and by email through Microsoft 365 or Google Workspace with a normal sign-in. Off until you add one.
+- New: a Reports page, and a weekly summary that alerts can carry.
+- New: star a recording or a conversation to keep it forever.
+- New: DMR remote monitor, radio disable and radio enable are recognized, in older log entries too.
+- Fixed: installing on small CentOS systems.
+
 ## 1.7 (2026-12-28)
 
 - New: pause a channel for a while, or until you resume it, from the Calls page or from Settings, Channels.

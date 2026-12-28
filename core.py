@@ -1,5 +1,5 @@
 """Shared pieces: where things live, settings, encryption keys, the database, and the live fan-out."""
-import csv, json, os, queue, re, sqlite3, sys, threading
+import array, csv, json, os, queue, re, sqlite3, sys, threading, wave
 
 import mmdvm, signaling
 
@@ -51,6 +51,7 @@ DEFAULTS = {
     "audio_days": 30, "max_gb": 8, "log_days": 365, "signal_days": 30, "auto_update": False, "public_host": "",
     "department": "", "accent": "green", "theme": "system",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
+    "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8,
 }
 CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "paused": 0, "priority": False, "receiver": 1,
            "mode": "p25", "nac": "", "color_code": "", "slot": "both", "bp_key": "", "tone": "", "squelch": "auto",
@@ -170,7 +171,7 @@ def clean_receiver(r):
 def clean_settings(new):
     """Everything except channels and receivers, which are saved one at a time."""
     s = dict(settings)
-    s.update({k: v for k, v in new.items() if k in DEFAULTS and k not in ("channels", "receivers", "next_channel", "scan_ok")})
+    s.update({k: v for k, v in new.items() if k in DEFAULTS and k not in ("channels", "receivers", "next_channel", "scan_ok", "watch")})
     s["auto_update"] = bool(s["auto_update"])
     s["department"] = str(s["department"]).strip()[:60]
     if s["accent"] not in ("green", "teal", "blue", "indigo", "violet", "pink") or \
@@ -187,6 +188,11 @@ def clean_settings(new):
     if s["log_days"] and (not s["audio_days"] or s["audio_days"] > s["log_days"]):
         raise Bad("The call log must be kept at least as long as the audio, or the audio has nothing to list it.")
     s["max_gb"] = number(s["max_gb"], 0.1, 4000, "Storage limit (GB)")
+    if s["speech_model"] not in ("tiny", "base", "small"):
+        raise Bad("Unknown speech model.")
+    s["speech_words"] = re.sub(r"\s+", " ", str(s["speech_words"])).strip()[:300]
+    s["report_day"] = number(s["report_day"], 0, 6, "Day", int)
+    s["report_hour"] = number(s["report_hour"], 0, 23, "Hour", int)
     return s
 
 
@@ -363,9 +369,12 @@ CREATE TABLE IF NOT EXISTS frames(
   nac INTEGER, crc INTEGER DEFAULT 1, src INTEGER DEFAULT 0, tgt INTEGER DEFAULT 0, to_radio INTEGER DEFAULT 0,
   sig TEXT, title TEXT, raw TEXT, call_id INTEGER);
 CREATE INDEX IF NOT EXISTS frames_at ON frames(at);
+-- What was said. A row without text is waiting its turn.
+CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text TEXT, words TEXT);
 """)
 for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT",  # added after the first release
-               "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL", "chan INTEGER DEFAULT 1"):
+               "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL", "chan INTEGER DEFAULT 1",
+               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0"):
     if column.split()[0] in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
         continue
     db.execute("ALTER TABLE calls ADD COLUMN " + column)
@@ -405,6 +414,42 @@ def move_unrecognized():
 
 
 move_unrecognized()
+
+
+def decode_again():
+    """DMR control blocks logged before ConvWatch knew them. The raw bytes were kept, so they can be read now."""
+    for r in q("SELECT id,raw FROM frames WHERE kind='CSBK' AND sig='other'"):
+        if re.fullmatch(r"[0-9A-F]{20}", r["raw"] or ""):
+            d = signaling.describe_csbk(bytes.fromhex(r["raw"]))
+            if d["sig"] != "other":
+                q("UPDATE frames SET sig=?,title=?,src=?,tgt=?,to_radio=? WHERE id=?", d["sig"], d["title"], d["src"], d["tgt"], int(d["to_radio"]), r["id"])
+
+
+decode_again()
+
+# ---------------------------------------------------------------- recordings
+def rec_path(name):
+    if not re.fullmatch(r"(\d{1,4}/)?[^/]+\.wav", name or ""):  # channels after the first have their own numbered folder
+        return None
+    p = os.path.join(REC, name)
+    return p if os.path.isfile(p) else None
+
+
+def plain_audio(path):
+    """A recording as 8 kHz mono 16-bit samples, whatever the decoder wrote."""
+    try:
+        with wave.open(path, "rb") as f:
+            width, channels, rate, data = f.getsampwidth(), f.getnchannels(), f.getframerate(), f.readframes(f.getnframes())
+    except (wave.Error, EOFError, OSError):
+        return b""
+    if width != 2:
+        return b""
+    step = max(1, rate // 8000) * channels
+    if step == 1:
+        return data
+    x = array.array("h", data[:len(data) // 2 * 2])
+    return array.array("h", (sum(x[i:i + step]) // step for i in range(0, len(x) - step + 1, step))).tobytes()
+
 
 NAME_TYPES = {"radio": "names", "tg": "names", "status": "names", "mdc": "names2", "tones": "names2"}
 

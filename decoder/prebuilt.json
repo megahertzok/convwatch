@@ -1,0 +1,16 @@
+{
+ "ref": "5dcdfb86377d",
+ "url": "https://github.com/megahertzok/convwatch/releases/download/decoder-5dcdfb86377d",
+ "files": {
+  "aarch64": {
+   "name": "convwatch-decoder-aarch64.tar.xz",
+   "sha256": "5b911ca25a2520dcc6192f1da7d212ac9386cce781b8bf9a45da5f8f6b1db2c0",
+   "bytes": 2674300
+  },
+  "x86_64": {
+   "name": "convwatch-decoder-x86_64.tar.xz",
+   "sha256": "f909d82e7be270ff4cb082aeaaa061c6b187aa7ee5a13f775260178ef29d5fd2",
+   "bytes": 2997264
+  }
+ }
+}

@@ -129,7 +129,7 @@ function drawChannels() {
 let es;
 function connect() {
   es?.close(); es = new EventSource('api/live');
-  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else later(); };
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { if (page === 'settings' && showing() === 'watch') later(); } else later(); };
   es.onerror = () => { state = {...state, offline: true}; drawChannels(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
@@ -155,11 +155,14 @@ function callRow(c) {
   if (S.channels.length > 1) tag(chanName(c.chan), 't-dim');
   if (c.has_audio && may('recordings')) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = guard(async () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c)); act.append(b); }
   if (c.lat != null && may('locations')) { const b = el('button', {className: 'play pin'}, icon('pin')); b.setAttribute('aria-label', 'Show on map'); b.onclick = () => showOnMap(c); act.prepend(b); }
+  if (may('keep') && c.has_audio || c.keep) act.append(star(c));
+  for (const f of (c.flags || '').split(',').filter(Boolean)) tag(FLAGS[f] || f, 't-no');
   const type = el('td', {}, ...t);
   if (c.status != null) type.append(idButton('status', c.status, names.status[c.status] || 'Status ' + c.status));
   const note = c.status != null ? c.detail.replace(/^Status(, )?/, '') : sig && c.emergency ? 'Button press, no voice' : c.detail;
   if (c.sig === 'tones') type.append(idButton('tones', toneId(c.tone), names.tones[toneId(c.tone)] || c.detail));
   else if (note) type.append(sig && !c.emergency && c.status == null ? el('span', {textContent: note}) : el('small', {textContent: note}));
+  if (c.text) type.append(quote(c));
   const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), !c.src && srcType(c) === 'mdc' ? el('td', {textContent: 'No ID'}) : who(srcType(c), c.src, c.talker),
     srcType(c) === 'mdc' ? el('td', {textContent: c.kind === 'analog' ? toneName(c.tone) : ''}) : who(c.to_radio ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : c.cc != null ? 'Color code ' + c.cc : ''), type,
     el('td', {textContent: sig ? c.times > 1 ? 'Sent ' + c.times + ' times' : '' : secs(c.ms ?? (c.kind === 'data' || c.kind === 'control' ? null : (c.end - c.start) * 1000))}), act);
@@ -187,7 +190,7 @@ async function loadCalls(more) {
     shown += rows.length; if (rows.length) oldest = Math.min(...rows.map(c => c.id));
     $('#more').hidden = rows.length < 100;
   }
-  const none = !body.children.length, f = query(); f.delete('sort');
+  wordsArrived(rows); const none = !body.children.length, f = query(); f.delete('sort');
   $('#calls-empty').hidden = !none;
   $('#calls-empty').textContent = [...f.values()].some(Boolean) ? 'No calls match these filters.' : me.admin && !S.channels.length ? 'Nothing is being monitored yet. Add a channel under Settings.' : 'No calls yet. They appear here as soon as someone keys up.';
 }
@@ -218,7 +221,7 @@ async function loadStats() {
   if (s.muted) $('#muted').textContent = (s.muted > 1 ? `${s.muted} calls today could not be decoded and are` : '1 call today could not be decoded and is') + ' left out. To see them, choose Not decoded under Type.';
   if (!me.admin) return;
   $('#used').style.width = Math.min(100, s.used / 1e9 / S.max_gb * 100) + '%';
-  $('#usage').textContent = `Using ${(s.used / 1e9).toFixed(2)} GB. ${(s.free / 1e9).toFixed(1)} GB free on the disk. The oldest recordings go first when the limit is reached.`;
+  $('#usage').textContent = `Using ${(s.used / 1e9).toFixed(2)} GB. ${(s.free / 1e9).toFixed(1)} GB free on the disk. ${s.kept ? `Kept forever: ${(s.kept / 1e9).toFixed(2)} GB. ` : ''}The oldest recordings go first when the limit is reached.`;
 }
 // One player for everything. With a queue (the Playback page) it moves on by itself.
 const blobs = new Map();
@@ -236,7 +239,7 @@ async function play(c, queued) {
   playingId = c.id; playingCall = c; $('#player').hidden = false;
   $('#pl-prev').hidden = $('#pl-next').hidden = !queued; $('#pl-from').hidden = !!queued;
   $('#playing').textContent = (c.src ? label(srcType(c), c.src) : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
-  $('#pl-down').href = `api/audio/${c.id}?download`;
+  $('#pl-down').href = `api/audio/${c.id}?download`; guard(showWords)(c);
   const a = $('#audio'), u = await audioUrl(c.id); if (playingId !== c.id) return;
   a.src = u; a.defaultPlaybackRate = a.playbackRate = queued ? +$('#pb-speed').value : 1;
   await a.play().catch(e => { if (e.name === 'NotAllowedError') toast('Press play to start. The browser did not let it start by itself.'); });
@@ -271,6 +274,7 @@ async function refresh() {
   if (page === 'calls') await Promise.all([loadCalls(), loadStats(), loadTalkgroupList()]);
   else if (page === 'map') await loadMap();
   else if (page === 'playback') await loadTimeline();
+  else if (page === 'reports') { if (!loadReport.at || Date.now() - loadReport.at > 60000 || !$('#rep-body').children.length) { loadReport.at = Date.now(); await loadReport(); } }
   else if (page === 'settings') await refreshSettings();
   else await loadNames(page);
 }
@@ -356,7 +360,7 @@ $('#listen').onclick = guard(async () => listen());
 $('#closeplayer').onclick = () => { stopQueue(); $('#audio').pause(); $('#player').hidden = true; playingId = null; mark(); };
 
 // ---- shell
-const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', settings: null};
+const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', reports: null, settings: null};
 function route() {
   const [p, sub] = location.hash.slice(1).split('/');
   page = p in PAGES && (!PAGES[p] || may(PAGES[p])) ? p : 'calls';
@@ -365,7 +369,7 @@ function route() {
     const need = PAGES[a.hash.slice(1)], here = a.hash === '#' + page; a.hidden = !!need && !may(need);
     here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
   });
-  $('#channels').hidden = page === 'settings' || page === 'playback';
+  $('#channels').hidden = ['settings', 'playback', 'reports'].includes(page);
   if (page === 'settings') openSettings(sub); else guard(refresh)();
 }
 window.onhashchange = () => { route(); scrollTo(0, 0); };
@@ -407,7 +411,7 @@ async function init() {
   S = d.settings; me = d.me; names = d.names; keys = d.keys; state = d.state;
   $('#login').hidden = $('#passkey').hidden = true; $('#app').hidden = false;
   document.querySelectorAll('[data-local]').forEach(e => e.hidden = d.public); document.querySelectorAll('[data-remote-note]').forEach(e => e.hidden = !d.public);
-  document.querySelectorAll('.addname').forEach(e => e.hidden = !may('names')); $('#listen').hidden = !may('live'); $('#export').hidden = !may('export');
+  document.querySelectorAll('.addname').forEach(e => e.hidden = !may('names')); $('#listen').hidden = !may('live'); $('#export').hidden = !may('export'); document.querySelectorAll('[data-need]').forEach(e => e.hidden = !may(e.dataset.need));
   if (!init.done) $('#offer').hidden = !me.code;
   fillChannels(); setLook(d.look); drawChannels(); drawSettings(d);
   if (!init.done && me.admin && !S.channels.length && !location.hash) location.hash = 'settings/channels';
