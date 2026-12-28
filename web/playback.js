@@ -60,7 +60,7 @@ function drawReel() {
     const b = el('button', {type: 'button'}, icon('play'), 'Play this conversation'); b.onclick = guard(() => start(first, j));
     const save = el('a', {className: 'btn', href: bundle(talk), download: ''}, icon('down'), 'Download'); save.title = 'The whole conversation as one audio file';
     const lens = talk.reduce((n, c) => n + (c.ms || 0), 0);
-    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), save, b)),
+    box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), ...(may('incidents') ? [button('Add to incident', () => addToIncident(talk))] : []), save, b)),
       ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)}), quote(c)); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, ...(c.flags ? [el('span', {className: 'tag t-no', textContent: c.flags.split(',').map(f => FLAGS[f]).join(', ')})] : []), get); }));
     out.push(box); i = j;
   }
@@ -82,7 +82,7 @@ $('#audio').addEventListener('ended', () => {
   waitTimer = setTimeout(() => step(1), real * 1000 / $('#pb-speed').value);
 });
 const go = n => { clearTimeout(waitTimer); step(n); };
-$('#pl-prev').onclick = () => go($('#audio').currentTime > 2 ? 0 : -1); $('#pl-next').onclick = () => go(1);
+$('#pl-prev').onclick = () => go($('#audio').currentTime > 2 ? 0 : -1); $('#pl-next').onclick = () => queue ? go(1) : guard(playOn)();
 $('#pl-from').onclick = guard(async () => {  // from a single call on another page into its conversation
   const c = playingCall; for (const e of pf.elements) if (e.name && e.name !== 'range') e.value = '';
   const hours = (Date.now() / 1000 - c.start) / 3600 + .1, fits = [...pf.range.options].find(o => +o.value >= hours);

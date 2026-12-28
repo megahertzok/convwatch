@@ -51,7 +51,7 @@ DEFAULTS = {
     "audio_days": 30, "max_gb": 8, "log_days": 365, "signal_days": 30, "auto_update": False, "public_host": "",
     "department": "", "accent": "green", "theme": "system",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
-    "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8,
+    "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8, "keywords": [],
 }
 CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "paused": 0, "priority": False, "receiver": 1,
            "mode": "p25", "nac": "", "color_code": "", "slot": "both", "bp_key": "", "tone": "", "squelch": "auto",
@@ -191,6 +191,7 @@ def clean_settings(new):
     if s["speech_model"] not in ("tiny", "base", "small"):
         raise Bad("Unknown speech model.")
     s["speech_words"] = re.sub(r"\s+", " ", str(s["speech_words"])).strip()[:300]
+    s["keywords"] = list(dict.fromkeys(w for x in s["keywords"][:200] if (w := re.sub(r"\s+", " ", str(x)).strip()[:60]) and re.search(r"\w", w))) if isinstance(s["keywords"], list) else []
     s["report_day"] = number(s["report_day"], 0, 6, "Day", int)
     s["report_hour"] = number(s["report_hour"], 0, 23, "Hour", int)
     return s

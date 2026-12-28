@@ -4,6 +4,11 @@ Newest first. ConvWatch shows this list under Settings, System.
 
 ## 1.9 (2026-12-28)
 
+- New: incidents. Group calls, add notes, and export it all as one zip with a readable page, the recordings and a spreadsheet. Recordings in an incident are not cleaned up.
+- New: encrypted backup and restore, under Settings, System. Settings, keys, names, users, passkeys and alerts in one file.
+- New: an audit log of who changed, downloaded or signed in to what.
+- New: keywords. Calls whose transcript has a word you choose are flagged, and can send an alert.
+- New: Keep playing the talkgroup, a switch on the Calls page. After a recording ends, the next one on that talkgroup plays.
 - Changed: the public address can do everything the local page can: users, roles, encryption keys, alerts, receivers, updates and remote access itself. Only signing in with a password stays local.
 - Changed: turning off remote access or changing its address warns you first when you are using it at that moment.
 

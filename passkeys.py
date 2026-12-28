@@ -168,9 +168,9 @@ class Store:
                        "name": str(body.get("name", "")).strip()[:40] or "Passkey"})
             self.write(self.path, json.dumps(ks))
 
-    def sign_in(self, body, host):
+    def sign_in(self, body, host, purpose="login"):
         raw, data = unb64(body.get("client")), unb64(body.get("auth"))
-        self.client(raw, "webauthn.get", "login", host)
+        self.client(raw, "webauthn.get", purpose, host)
         count = self.auth(data, host)
         with self.mu:
             ks = self.load()

@@ -33,7 +33,7 @@ function star(c, list) {
   b.onclick = guard(async () => { const to = !all.every(x => x.keep); await api('keep', {ids: all.slice(0, 500).map(x => x.id), on: to}); for (const x of all) x.keep = +to; b.setAttribute('aria-pressed', to); toast(to ? 'Kept forever' : 'It expires as usual again'); if (page === 'playback') drawReel(); });
   return b;
 }
-const FLAGS = {clear: 'Sent in the clear', encrypted: 'Should be clear', key: 'Wrong key', unknown: 'Unknown radio'};
+const FLAGS = {clear: 'Sent in the clear', encrypted: 'Should be clear', key: 'Wrong key', unknown: 'Unknown radio', keyword: 'Keyword'};
 
 // ---- reports
 const rf = $('#rep-filters'), dayStart = (d, add = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + add);
@@ -171,5 +171,6 @@ function mailSignIn(p) {
   }
   begin(p.kind === 'm365'); d.showModal();
 }
-function drawExtras(d) { drawAlerts(d); drawSpeech(d.speech); if (!drawExtras.done) { fill($('#f-speech'), S); drawExtras.done = true; } }
+function drawExtras(d) { drawAlerts(d); drawSpeech(d.speech); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
+onForm('#f-words', async f => { S = await api('settings', {keywords: f.keywords.value.split(/[\n,]+/)}); f.keywords.value = S.keywords.join('\n'); toast(S.keywords.length ? 'Keywords saved' : 'No keywords are watched now'); });
 onForm('#f-speech', f => saveSettings(f, 'Transcript settings saved')); onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));

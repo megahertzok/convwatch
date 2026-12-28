@@ -153,7 +153,7 @@ function callRow(c) {
   const who = (type, id, extra) => { const n = names[type][id]; const td = el('td', {}, idButton(type, id)); const s = [n ? showId(type, id) : '', extra].filter(Boolean).join(', '); if (s) td.append(el('small', {textContent: s})); return td; };
   const act = el('td');
   if (S.channels.length > 1) tag(chanName(c.chan), 't-dim');
-  if (c.has_audio && may('recordings')) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = guard(async () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c)); act.append(b); }
+  if (c.has_audio && may('recordings')) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = guard(async () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c, false, nextInTalkgroup)); act.append(b); }
   if (c.lat != null && may('locations')) { const b = el('button', {className: 'play pin'}, icon('pin')); b.setAttribute('aria-label', 'Show on map'); b.onclick = () => showOnMap(c); act.prepend(b); }
   if (may('keep') && c.has_audio || c.keep) act.append(star(c));
   for (const f of (c.flags || '').split(',').filter(Boolean)) tag(FLAGS[f] || f, 't-no');
@@ -233,11 +233,24 @@ function audioUrl(id) {  // fetched ahead so the next transmission starts at onc
   }
   return blobs.get(id);
 }
-let playingCall = null;
-async function play(c, queued) {
+let playingCall = null, follow = null;  // follow: finds the call to play after this one
+const chain = $('#chain'); try { chain.checked = localStorage.getItem('chain') === '1'; } catch {}
+chain.onchange = () => { try { localStorage.setItem('chain', chain.checked ? '1' : '0'); } catch {} if (playingCall && follow === nextInTalkgroup) $('#pl-next').hidden = !chain.checked; };
+const nextInTalkgroup = async c => chain.checked ? (await api('next?id=' + c.id)).call : null;
+async function playOn() {
+  let c = playingCall; const f = follow; if (!f || !c) return;
+  for (;;) {
+    const was = c; c = await f(was); if (follow !== f || playingCall?.id !== was.id) return;  // someone picked another one meanwhile
+    if (!c) { if (f !== nextInTalkgroup || chain.checked) toast('That was the last one.'); return; }
+    try { return await play(c, false, f); } catch {}  // a missing file must not end the show
+  }
+}
+$('#audio').addEventListener('ended', () => { if (follow) guard(playOn)(); });
+async function play(c, queued, next) {
   if (!queued) stopQueue();
+  follow = next || null;
   playingId = c.id; playingCall = c; $('#player').hidden = false;
-  $('#pl-prev').hidden = $('#pl-next').hidden = !queued; $('#pl-from').hidden = !!queued;
+  $('#pl-prev').hidden = !queued; $('#pl-next').hidden = !(queued || next && (next !== nextInTalkgroup || chain.checked)); $('#pl-from').hidden = !!queued;
   $('#playing').textContent = (c.src ? label(srcType(c), c.src) : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
   $('#pl-down').href = `api/audio/${c.id}?download`; guard(showWords)(c);
   const a = $('#audio'), u = await audioUrl(c.id); if (playingId !== c.id) return;
@@ -275,6 +288,7 @@ async function refresh() {
   else if (page === 'map') await loadMap();
   else if (page === 'playback') await loadTimeline();
   else if (page === 'reports') { if (!loadReport.at || Date.now() - loadReport.at > 60000 || !$('#rep-body').children.length) { loadReport.at = Date.now(); await loadReport(); } }
+  else if (page === 'incidents') await loadIncidents();
   else if (page === 'settings') await refreshSettings();
   else await loadNames(page);
 }
@@ -357,10 +371,10 @@ $('#filters').oninput = () => { shown = 0; $('#export').href = 'api/calls.csv?' 
 $('#filters').onsubmit = e => e.preventDefault();
 $('#more').onclick = guard(() => loadCalls(true));
 $('#listen').onclick = guard(async () => listen());
-$('#closeplayer').onclick = () => { stopQueue(); $('#audio').pause(); $('#player').hidden = true; playingId = null; mark(); };
+$('#closeplayer').onclick = () => { stopQueue(); follow = null; $('#audio').pause(); $('#player').hidden = true; playingId = null; mark(); };
 
 // ---- shell
-const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', reports: null, settings: null};
+const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', incidents: 'incidents', reports: null, settings: null};
 function route() {
   const [p, sub] = location.hash.slice(1).split('/');
   page = p in PAGES && (!PAGES[p] || may(PAGES[p])) ? p : 'calls';
@@ -369,7 +383,8 @@ function route() {
     const need = PAGES[a.hash.slice(1)], here = a.hash === '#' + page; a.hidden = !!need && !may(need);
     here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
   });
-  $('#channels').hidden = ['settings', 'playback', 'reports'].includes(page);
+  $('#channels').hidden = ['settings', 'playback', 'reports', 'incidents'].includes(page);
+  openIncident.id = page === 'incidents' && /^\d+$/.test(sub || '') ? +sub : 0;
   if (page === 'settings') openSettings(sub); else guard(refresh)();
 }
 window.onhashchange = () => { route(); scrollTo(0, 0); };

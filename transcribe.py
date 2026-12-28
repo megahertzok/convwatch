@@ -160,7 +160,7 @@ def loop():
         wake.clear()
         q("DELETE FROM texts WHERE text IS NULL AND at<?", int(time.time()) - GIVE_UP)
         while True:
-            rows = q("SELECT c.id,c.wav,c.ms,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id WHERE t.text IS NULL ORDER BY t.at DESC, c.id DESC LIMIT 1")
+            rows = q("SELECT c.id,c.uid,c.wav,c.ms,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id WHERE t.text IS NULL ORDER BY t.at DESC, c.id DESC LIMIT 1")
             if not rows and not (wanted() and state["step"] == "off"):
                 if state["step"] == "work":
                     state["step"] = "ready"
@@ -181,6 +181,7 @@ def loop():
                     now = (time.time() - begun) / (len(pcm) / 16000)
                     state["speed"] = round(now if state["speed"] is None else state["speed"] * .8 + now * .2, 2)
                 q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", " ".join(w[0] for w in words), json.dumps(words), int(time.time()), r["id"])
+                alerts.check_call(r["uid"])
                 live.send({"t": "calls"})
             except Exception as e:  # a full disk, no internet or one odd file must not end the thread
                 log("speech:", repr(e))

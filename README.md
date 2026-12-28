@@ -13,7 +13,9 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
 - Maps transmissions from radios that send GPS
 - Optional transcripts made on your own computer, searchable, that light up word by word during playback
-- Encryption watchdog and unknown radio flags, per channel and talkgroup
+- Encryption watchdog, unknown radio flags and keywords
+- Incidents: group calls with notes, and export them as one file
+- Encrypted backup, and an audit log of who changed what
 - Optional alerts to Discord, Slack, Teams, Telegram, email and others, and a weekly summary
 - Decodes AES-256, DES and ADP (ARC4) calls when you load the key. Calls with an unknown key are logged and muted
 - Radio and talkgroup names, typed in or imported from CSV
@@ -240,7 +242,19 @@ and it plays one transmission after another. Skip the silence or keep the pauses
 new calls come in. Download one transmission, a conversation, or everything shown as a single file.
 From any single recording, **Play on from here** opens the same view at that call.
 
+To follow one talkgroup without leaving the Calls page, turn on **Keep playing the talkgroup** there. When a recording ends, the next
+one on the same channel and talkgroup plays, until there are no more.
+
 Star a recording or a conversation to keep it forever. Cleanup never deletes it, whatever the storage limits say.
+
+## Incidents
+
+An incident collects the calls that belong together. Add a call from the player, a whole conversation from the Playback page, or
+everything on a channel or talkgroup between two times. Add notes, now or for an earlier time, and they line up with the calls.
+**Export** makes a zip that opens on any computer: a page to read and play, the recordings, and a spreadsheet.
+
+Recordings in an incident are kept until you delete it. Seeing incidents is its own permission. People still only see and hear
+the calls their role includes, but notes are visible to everyone who can open the incident.
 
 ## Transcripts
 
@@ -260,6 +274,9 @@ Under Settings, Watch and transcripts, each channel has its own rules, and any t
 - **Encryption watchdog:** calls must be encrypted, encrypted with one certain key, or clear. Leave it off where it does not matter.
 - **Unknown radios:** flags radios that have no name yet. Name one and its flags go away.
 
+**Keywords** apply wherever transcripts are on. Calls are flagged when one is said. An alert carries the keyword and who said it, not
+the rest of the transcript. The computer mishears words, so expect misses and false alarms.
+
 Flags show in the call list and on the Reports page. To be told right away, add a destination under Settings, Alerts:
 
 | Where | What you need |
@@ -271,7 +288,7 @@ Flags show in the call list and on the Reports page. To be told right away, add 
 | ntfy, Pushover | Their phone app |
 | Webhook | Anything that accepts JSON, such as Home Assistant or Node-RED |
 
-Each destination gets only what you pick: emergencies, the watchdog, unknown radios, radios being disabled or monitored
+Each destination gets only what you pick: emergencies, the watchdog, unknown radios, keywords, radios being disabled or monitored
 remotely, a channel that stops working, or the weekly summary. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
@@ -288,6 +305,21 @@ second late, because ConvWatch waits until it knows whose call it is.
 Transmissions that carry a GPS position appear on the Map page and get a pin button in the call log. The map background is
 loaded by your browser from OpenStreetMap, so that service sees which area you are viewing. It is not sent radio IDs,
 positions or audio.
+
+## Backup and restore
+
+SD cards die. Under **Settings > System**, **Download backup** makes one encrypted file with your settings, encryption keys, names,
+users, passkeys and alerts. Recordings and the call log are not in it. It asks for your password or passkey again first, because it is
+the one way keys leave the computer. Keep the file somewhere else, and do not lose the passphrase. Nobody can open it without that.
+
+To restore, install ConvWatch, sign in, and open the file under **Restore**. You choose which parts to bring back. What was there
+before is kept in `/var/lib/convwatch/before-restore`. Remote access needs the Cloudflare command again. Passkeys keep working if the address is the same.
+
+## Audit log
+
+**Settings > Audit log** shows who changed what, sign-ins, wrong passwords, and downloads, with the time and whether it came from your own
+network or the public address. It never contains keys or passwords. Playing a recording is not logged. It cannot be cleared from the
+page, but anyone with root on the computer can change anything, so it is a record, not proof.
 
 ## Command line
 
@@ -336,7 +368,7 @@ Two things to know before you manage it from far away:
 - **An administrator's unlocked phone is full control.** A passkey sign-in lasts 30 days on that device. If one is lost, sign in
   somewhere else and remove its passkey, which signs it out at once.
 - **Cloudflare decrypts the traffic it carries.** It could technically see and hear whatever you open through the tunnel, and
-  read an encryption key while you type it in. Saved keys are never sent back out. If that bothers you, add keys on your own network.
+  read an encryption key while you type it in. The page never shows a saved key again. A backup does contain them, encrypted with your passphrase. If that bothers you, add keys on your own network.
 
 If you ever lock yourself out, run `sudo convwatch passkey` on the server, or sign in with your password on your own network.
 

@@ -9,7 +9,7 @@ from core import Bad, P, read_json, write_private
 PERMS = {
     "live": "Listen live", "recordings": "Play and download recordings", "clear": "Hear and see unencrypted calls",
     "locations": "See locations and the map", "names": "Edit names", "alarms": "Clear emergency alarms",
-    "keep": "Keep recordings forever", "export": "Export call logs", "expert": "See the raw signaling log",
+    "keep": "Keep recordings forever", "incidents": "See and edit incidents", "export": "Export call logs", "expert": "See the raw signaling log",
 }
 BUILTIN = [
     {"id": "admin", "name": "Administrator", "perms": list(PERMS), "channels": None, "tgs": None, "keys": None, "admin": True, "fixed": True},

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, core, hardware, mmdvm, passkeys, radio, reports, signaling, transcribe, users
+import alerts, audit, backup, core, hardware, incidents, mmdvm, passkeys, radio, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -47,19 +47,20 @@ def cleanup_loop():
         try:
             now = int(time.time())
             if settings["audio_days"]:
-                for r in q("SELECT id,wav FROM calls WHERE wav IS NOT NULL AND NOT keep AND start<?",
+                for r in q("SELECT id,wav FROM calls WHERE wav IS NOT NULL AND NOT keep AND NOT " + incidents.HELD + " AND start<?",
                            now - settings["audio_days"] * 86400):
                     remove_wav(r["wav"])
                     q("UPDATE calls SET wav=NULL WHERE id=?", r["id"])
             if settings["log_days"]:
-                q("DELETE FROM calls WHERE wav IS NULL AND NOT keep AND start<?", now - settings["log_days"] * 86400)
+                q("DELETE FROM calls WHERE wav IS NULL AND NOT keep AND NOT " + incidents.HELD + " AND start<?", now - settings["log_days"] * 86400)
             for e in recordings():  # left half-written by a power loss
                 if e.name.startswith("TEMP_") and e.stat().st_mtime < now - 86400:
                     os.remove(e.path)
             q("DELETE FROM frames WHERE last<?", now - settings["signal_days"] * 86400)
             q("DELETE FROM frames WHERE id<=(SELECT MAX(id) FROM frames)-200000")
             q("DELETE FROM texts WHERE call_id NOT IN (SELECT id FROM calls)")
-            keep = {r["wav"] for r in q("SELECT wav FROM calls WHERE keep AND wav IS NOT NULL")}
+            keep = {r["wav"] for r in q("SELECT wav FROM calls WHERE (keep OR " + incidents.HELD + ") AND wav IS NOT NULL")}
+            q("DELETE FROM audit WHERE at<?", now - 730 * 86400)
             files = sorted((e.stat().st_mtime, e.stat().st_size, os.path.relpath(e.path, REC)) for e in recordings()
                            if e.name.endswith(".wav") and not e.name.startswith("TEMP_"))
             total, limit = sum(f[1] for f in files), settings["max_gb"] * 1e9
@@ -312,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60
     server_version, sys_version = "convwatch", ""
     user = role = None
+    code = 200
+    BIG = {"/api/backup/read": 2 ** 24, "/api/backup/restore": 2 ** 24}  # everything else has to be small
 
     def log_message(self, *a):
         pass
@@ -319,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, body, ctype="application/json", code=200, headers=()):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
+        self.code = code
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -347,6 +351,9 @@ class Handler(BaseHTTPRequestHandler):
         self.role = people.role(self.user) if self.user else None
         return self.user
 
+    def note(self, what, who=None):
+        audit.write(who or self.user["name"], "remote" if self.server.public else "local", self.ip(), what)
+
     def ip(self):
         # Only cloudflared can reach the public listener, and Cloudflare sets this header itself.
         return (self.headers.get("CF-Connecting-IP") if self.server.public else None) or self.client_address[0]
@@ -359,17 +366,22 @@ class Handler(BaseHTTPRequestHandler):
 
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
-              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
               "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/listen": ("live", "listen"),
+           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"),
+           "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
+           "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
            "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware")}
     POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
-            "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"), "/api/transcribe": ("admin", "transcribe"),
+            "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"),
+            "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
+            "/api/incidents/drop": ("incidents", "incident_drop"), "/api/incidents/remove": ("incidents", "incident_remove"),
+            "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
             "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
             "/api/alerts/signin": ("admin", "alert_signin"), "/api/alerts/finish": ("admin", "alert_finish"), "/api/alerts/telegram": ("admin", "alert_telegram"),
             "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
@@ -422,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            if size > 2 ** 20 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            if size > (self.BIG.get(self.path, 2 ** 20) if self.path not in self.BIG or self.who() and self.role.get("admin") else 0) or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 self.close_connection = True
                 return self.reply({"error": "Bad request."}, code=400)
             body = json.loads(self.rfile.read(size) or b"{}")
@@ -436,9 +448,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.passkey(self.path[13:], body)
             if self.path == "/api/code" and self.server.public:
                 user = codes.use(body.get("code", ""), self.ip())
+                self.note("Signed in with an access code", user["name"])
                 return self.reply({"ok": True}, headers=[new_session(user, "code:", True, users.CODE_SESSION)])
             if self.path == "/api/login" and not self.server.public:
-                user = people.sign_in(body.get("username", ""), body.get("password", ""), self.ip())
+                try:
+                    user = people.sign_in(body.get("username", ""), body.get("password", ""), self.ip())
+                except Bad:
+                    known = people.named(body.get("username", ""))  # an unknown name may be a password typed into the wrong box
+                    if alerts.once(("sign-in", self.ip(), bool(known) and known["id"]), 60):
+                        self.note("Wrong password, sign-in refused", known["name"] if known else "unknown user")
+                    raise
+                self.note("Signed in with a password", user["name"])
                 return self.reply({"ok": True}, headers=[new_session(user, "pw:" + user["stamp"], False)])
             if not self.who():
                 return self.reply({"error": "Sign in first."}, code=401)
@@ -447,7 +467,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": "Not found."}, code=404)
             if not self.allowed(need):
                 return
+            path, who, self.code = self.path[5:], self.user["name"], 200
+            before, words = audit.snap(people), audit.told(path, body, people)
             getattr(self, name)(body)
+            if self.code < 300:
+                people.load()
+                lines = audit.compare(before, audit.snap(people))
+                for line in ([words] if words else []) + lines:
+                    self.note(line, who)
         except (Bad, passkeys.Refused) as e:
             self.reply({"error": str(e)}, code=400)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError, TimeoutError):
@@ -473,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -508,6 +535,65 @@ class Handler(BaseHTTPRequestHandler):
         w, args = users.visible(self.role)
         self.reply(reports.summary(lo, hi, w, args, UNDECODED, shown_names(self.role)))
 
+    def next_call(self, a):
+        """The recording that followed this one: same channel and talkgroup, the same two radios, or the same analog channel."""
+        i = a.get("id", [""])[0]
+        w, args = users.visible(self.role)
+        c = next(iter(q(f"SELECT * FROM calls WHERE id=? AND {w}", int(i), *args)), None) if i.isdigit() and len(i) < 16 else None
+        if not c:
+            return self.reply({"call": None})
+        if c["to_radio"]:
+            same, more = "to_radio AND ((src=? AND tgt=?) OR (src=? AND tgt=?))", [c["src"], c["tgt"], c["tgt"], c["src"]]
+        elif c["proto"] == "Analog":
+            same, more = "proto='Analog'", []
+        else:
+            same, more = "NOT to_radio AND proto!='Analog' AND tgt IS ?", [c["tgt"]]
+        r = q(f"SELECT {CALL_COLS} FROM calls WHERE wav IS NOT NULL AND chan=? AND {same} AND (start>? OR start=? AND id>?) AND {w} ORDER BY start,id LIMIT 1",
+              c["chan"], *more, c["start"], c["start"], c["id"], *args)
+        self.reply({"call": without_places(r, self.role)[0] if r else None})
+
+    # ---- incidents
+    def incident_list(self, _):
+        self.reply(incidents.listing())
+
+    def incident(self, a):
+        try:
+            self.reply(incidents.detail(a.get("id", [""])[0], self.role))
+        except Bad as e:
+            self.reply({"error": str(e)}, code=404)
+
+    def incident_zip(self, a):
+        if not self.allowed("recordings"):
+            return
+        with tempfile.TemporaryFile(dir=core.DATA) as f:
+            try:
+                name = incidents.package(f, a.get("id", [""])[0], self.role, self.safe)
+            except Bad as e:
+                return self.reply({"error": str(e)}, code=404)
+            self.note(f"Exported incident {name}")
+            size = f.seek(0, 2)
+            f.seek(0)
+            self.send_response(200)
+            for k, v in (("Content-Type", "application/zip"), ("Content-Length", str(size)), ("Content-Disposition", f'attachment; filename="{name}.zip"')):
+                self.send_header(k, v)
+            self.common()
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
+
+    # ---- audit log
+    def audit_rows(self, a):
+        g = lambda k: a.get(k, [""])[0].strip()
+        self.reply(audit.rows(g("find")[:100], int(g("before")) if g("before").isdigit() and len(g("before")) < 16 else None))
+
+    def audit_csv(self, a):
+        out = io.StringIO()
+        c = csv.writer(out)
+        c.writerow(["time", "user", "from", "address", "what"])
+        for r in audit.rows(limit=10 ** 6):
+            c.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["at"])), self.safe(r["user"]), r["place"], r["ip"], self.safe(r["what"])])
+        self.note("Exported the audit log")
+        self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", 'attachment; filename="convwatch-audit.csv"')])
+
     MOST = 500  # transmissions in one download
 
     def conversation(self, a):
@@ -535,6 +621,7 @@ class Handler(BaseHTTPRequestHandler):
             groups = {r["tgt"] for r in rows if not r["to_radio"]}
             what = n.get(groups.pop(), "Conversation") if len(groups) == 1 else "Conversation"
             name = re.sub(r"[^A-Za-z0-9 _-]", "", what).strip() + time.strftime(" %Y-%m-%d %H%M", time.localtime(rows[0]["start"])) + ".wav"
+            self.note(f"Downloaded {len(rows)} recordings as one file: {name[:-4]}")
             size = f.seek(0, 2)
             f.seek(0)
             self.send_response(200)
@@ -665,6 +752,7 @@ class Handler(BaseHTTPRequestHandler):
         return "'" + s if s and s[0] in "=+-@\t\r" else s
 
     def export(self, a):
+        self.note("Exported the call log")
         w, args = call_filter(a, self.role)
         n, out, safe = shown_names(self.role), io.StringIO(), self.safe
         chans = {c["id"]: c["name"] for c in settings["channels"]}
@@ -695,6 +783,7 @@ class Handler(BaseHTTPRequestHandler):
         data = open(path, "rb").read()
         h = [("Accept-Ranges", "bytes")]
         if download:
+            self.note("Downloaded a recording: " + self.file_name(r[0])[:-4])
             h.append(("Content-Disposition", f'attachment; filename="{self.file_name(r[0])}"'))
         m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
         if m and (m[1] or m[2]):  # Safari will not play audio without range support
@@ -809,9 +898,11 @@ class Handler(BaseHTTPRequestHandler):
             owner = people.get(pk.link_ok(token) or "") if token else None
             if token and not owner:
                 raise Bad("That link expired or was already used. Make a new one.")
-            self.reply({"challenge": pk.challenge("new" if token else "login"), "rp": host, "user": owner["name"] if owner else ""})
+            self.reply({"challenge": pk.challenge("new" if token else "confirm" if b.get("confirm") else "login"), "rp": host, "user": owner["name"] if owner else ""})
         elif step == "register":
+            owner = people.get(pk.link_ok(b.get("token", "")) or "")
             pk.register(b, host)
+            self.note("Added a passkey", owner["name"] if owner else "someone")
             self.reply({"ok": True})
         elif step == "login":
             p = pk.sign_in(b, host)
@@ -819,6 +910,7 @@ class Handler(BaseHTTPRequestHandler):
             if not u or u["off"]:
                 raise Bad("That account is turned off.")
             people.seen(u["id"], "passkey")
+            self.note("Signed in with a passkey", u["name"])
             self.reply({"ok": True}, headers=[new_session(u, "pk:" + p["id"], True)])
         else:
             self.reply({"error": "Not found."}, code=404)
@@ -1039,6 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
             remove_wav(r["wav"])
         q("DELETE FROM calls WHERE id=?", i)
         q("DELETE FROM texts WHERE call_id=?", i)
+        q("DELETE FROM incident_items WHERE call_id=?", i)
         self.reply({"ok": True})
 
     def keep(self, b):
@@ -1055,6 +1148,56 @@ class Handler(BaseHTTPRequestHandler):
             transcribe.add(r["id"], True)
         transcribe.again()
         self.reply(transcribe.info())
+
+    def incident_save(self, b):
+        self.reply({"id": incidents.save(b, self.user["name"])})
+
+    def incident_add(self, b):
+        self.reply(incidents.add(b, self.user["name"], self.role))
+        tidy.set()
+
+    def incident_note(self, b):
+        incidents.note(b, self.user["name"])
+        self.reply({"ok": True})
+
+    def incident_drop(self, b):
+        q("DELETE FROM incident_items WHERE id=?", number(b.get("item"), 1, 2 ** 53, "Entry", int))
+        self.reply({"ok": True})
+
+    def incident_remove(self, b):
+        incidents.remove(b.get("id"))
+        self.reply({"ok": True})
+
+    # ---- backup and restore
+    def really(self, b):
+        """A backup is the one way keys leave this computer, so an open page is not enough: prove again who is asking."""
+        if self.server.public:
+            p = pk.sign_in(b.get("passkey") or {}, settings["public_host"], "confirm")
+            if p.get("user") != self.user["id"]:
+                raise Bad("That passkey belongs to someone else.")
+        else:
+            people.guard("password " + self.user["id"])
+            if not self.user["hash"] or not users.password_ok(str(b.get("password", "")), self.user["hash"]):
+                people.miss("password " + self.user["id"])
+                raise Bad("Your password is wrong.")
+
+    def backup_make(self, b):
+        if len(str(b.get("passphrase", ""))) >= 12:
+            self.really(b)
+        data = backup.make(b.get("passphrase", ""), admin_info().get("version", ""))
+        write_private(P("backup.json"), json.dumps({"made": int(time.time())}))
+        self.reply(data, "application/octet-stream")
+
+    def backup_read(self, b):
+        self.reply(backup.about(backup.read(b.get("file"), b.get("passphrase", ""))))
+
+    def backup_restore(self, b):
+        """Checked here, written by main() once everything else has stopped. systemd starts ConvWatch again."""
+        global restore
+        d = backup.read(b.get("file"), b.get("passphrase", ""))
+        restore = (d, backup.check(d, b.get("parts")))
+        self.reply({"ok": True})
+        threading.Timer(1, os.kill, (os.getpid(), signal.SIGTERM)).start()
 
     # ---- watching and alerts
     def save_watch(self, b):
@@ -1214,11 +1357,15 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, address)
 
 
+restore = None  # (backup, parts), set when someone restores one
+
+
 def command(args):
     """Used by the installer and the command line tool, which run this as the convwatch user."""
     if args[0] == "set-password":  # [username], password on standard input
         u = people.admin_password(users.clean_name(args[1]) if len(args) > 1 else "", sys.stdin.readline().rstrip("\n"))
         print(u["name"])
+        audit.write("root", "command line", "", f"Set the password of {u['name']}")
     elif args[0] == "has-users":
         sys.exit(0 if people.any() else 1)
     elif args[0] == "users":
@@ -1231,10 +1378,15 @@ def command(args):
         if not u:
             raise Bad("There is no user by that name. See: sudo convwatch users")
         print(pk.make_link(settings["public_host"], u["id"]))
+        audit.write("root", "command line", "", f"Made a passkey link for {u['name']}")
     elif args[0] == "passkey-remove":
         pk.remove(args[1])
+        audit.write("root", "command line", "", "Removed a passkey")
     elif args[0] == "set":
+        before = audit.snap(people)
         store_settings(clean_settings(dict([args[1].split("=", 1)])))
+        for line in audit.compare(before, audit.snap(people)):
+            audit.write("root", "command line", "", line)
     else:
         raise Bad("Unknown command.")
 
@@ -1268,6 +1420,11 @@ def main():
     log(f"ConvWatch on https://0.0.0.0:{PORT}")
     srv.serve_forever()
     radio.shutdown()
+    if restore:
+        backup.apply(*restore)
+        log("restarting with the restored backup")
+        sys.stderr.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":

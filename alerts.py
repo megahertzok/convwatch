@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from core import Bad, P, db, keys, lock, log, names, q, read_json, settings, write_private
 
 EVENTS = {
-    "emergency": "Emergency calls and alarms", "watchdog": "Encryption watchdog", "unknown": "Unknown radios",
+    "emergency": "Emergency calls and alarms", "watchdog": "Encryption watchdog", "unknown": "Unknown radios", "keyword": "Keywords in transcripts",
     "command": "Radio disabled, enabled or monitored remotely",
     "trouble": "A channel stops or comes back", "report": "Weekly summary",
 }
@@ -187,7 +187,7 @@ def bearer(p):
 
 
 # ---------------------------------------------------------------- sending
-COLORS = {"emergency": 0xD93025, "command": 0xE8860C, "watchdog": 0xE8860C, "unknown": 0xE8860C, "trouble": 0x8A6D00}
+COLORS = {"emergency": 0xD93025, "keyword": 0xE8860C, "command": 0xE8860C, "watchdog": 0xE8860C, "unknown": 0xE8860C, "trouble": 0x8A6D00}
 
 
 def deliver(p, m):
@@ -421,7 +421,17 @@ def once(key, seconds):
     return True
 
 
-FLAGS = {"clear": "Sent in the clear", "encrypted": "Encrypted, should be clear", "key": "Wrong key", "unknown": "Unknown radio"}
+FLAGS = {"clear": "Sent in the clear", "encrypted": "Encrypted, should be clear", "key": "Wrong key", "unknown": "Unknown radio", "keyword": "Keyword said"}
+
+
+def keywords_in(text):
+    """Which of the watched words were said. Whole words only, but evac* also finds evacuate, and 10-33 finds 10 33 and 1033."""
+    out = []
+    for w in settings["keywords"] if text else []:
+        like = r"[\W_]+".join("".join(r"\w*" if c == "*" else c if c.isalnum() else r"[\W_]*" for c in part) for part in w.split())
+        if re.search(rf"(?<!\w){like}(?!\w)", text, re.I):
+            out.append(w)
+    return out
 
 
 def check_call(uid):
@@ -441,12 +451,19 @@ def check_call(uid):
             flags.add("key")
     if want["unknown"] and r["src"] and r["src"] not in names()["mdc" if analog else "radio"]:
         flags.add("unknown")
+    said = keywords_in(next((x["text"] for x in q("SELECT text FROM texts WHERE call_id=?", r["id"])), None))
+    if said:
+        flags.add("keyword")
     if flags == had:
         return
     q("UPDATE calls SET flags=? WHERE id=?", ",".join(sorted(flags)), r["id"])
     who = describe(r)
     for f in flags - had:
-        if f == "unknown":
+        if f == "keyword":  # the word goes out, the rest of what was said does not
+            new = [w for w in said if once(("keyword", r["chan"], w), 120)]
+            if new and r["start"] > time.time() - 3600:  # an old call that was only now transcribed is not news
+                send("keyword", f"{who['radio']} said {', '.join(new)}", who["line"], r["chan"], "A keyword was said", keywords=new, **who["facts"])
+        elif f == "unknown":
             if once(("unknown", r["chan"], r["src"]), 12 * 3600):
                 send("unknown", f"Unknown radio {who['radio']}", who["line"], r["chan"], "Unknown radio heard", **who["facts"])
         elif once((f, r["chan"], r["tgt"], r["src"]), 900):
