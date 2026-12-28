@@ -3,7 +3,7 @@ with several is opened by cwtuner, which hands each decoder its own channel and 
 """
 import array, collections, json, os, re, secrets, select, socket, subprocess, threading, time
 
-import hardware, mmdvm, signaling
+import alerts, hardware, mmdvm, signaling, transcribe
 from core import DATA, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -109,7 +109,18 @@ def raise_alarm(chan, src, tgt, at, voice, kind="radio"):
     with lock:
         alarms[:] = [{"chan": chan, "src": src, "tgt": tgt, "at": at, "voice": voice, "type": kind}] + \
                     [a for a in alarms if (a["chan"], a["src"]) != (chan, src)][:7]
+    alerts.emergency(chan, src, tgt, at, voice, kind)
     changed()
+
+
+def trouble(i):
+    """Why a channel is not being heard, or nothing."""
+    s, c = status.get(i) or {}, running.get(i)
+    if held() or not c:
+        return ""
+    if c.r["source"] == "mmdvm" and modem_state["ok"] is False:
+        return modem_state["text"]
+    return (tuners.get(c.r["id"]) or {}).get("error") or (s.get("message") if s.get("decoder") == "error" else "")
 
 
 def on_modem(ok, text):
@@ -342,6 +353,8 @@ class Channel:
             VALUES(?,?,?,?,?,'signal',?,?,?,?,?,?,?,?,?,?,?)""",
                          (f"sig-{secrets.token_hex(8)}", int(now), int(now), m["src"], m["tgt"], int(m["to_radio"]), m["sig"], m["status"],
                           int(alarm), self.nac if proto == "P25" else None, self.freq, m["title"], proto, self.id, m.get("tone"), m.get("slot")))
+        if m["sig"] in ("monitor", "disable", "enable") or m["title"] in ("Radio inhibit", "Radio enable"):
+            alerts.command(self.id, m["sig"], m["title"], m["src"], m["tgt"], int(now), proto)
         if alarm:
             raise_alarm(self.id, m["src"], m["tgt"], int(now), False, "mdc" if proto == "Analog" else "radio")
         return row.lastrowid
@@ -395,6 +408,8 @@ class Channel:
                  int(kind == "private"), pos.get("lat"), pos.get("lon"), self.id))
             if row["category"] == 2 and src and not analog and not dmr:
                 self.link_requests(src, start, db.execute("SELECT id FROM calls WHERE uid=?", (uid,)).fetchone()["id"])
+        if row["category"] == 2:
+            alerts.check_call(uid)
         if row.get("emergency"):
             raise_alarm(self.id, src, tgt, end, True)
         live.send({"t": "calls"})
@@ -507,6 +522,8 @@ class Channel:
                         hit = 1
                 if hit:
                     del waiting[i]
+                    alerts.check_call(uid)
+                    transcribe.recorded(uid)
                     live.send({"t": "calls"})
             if not waiting and saved != offset:
                 write_private(self.mark, str(offset))
@@ -584,6 +601,9 @@ class Channel:
             elif m["sig"] == "ptt":  # the ID sent as the radio unkeys can arrive after the call was logged
                 db.execute("UPDATE calls SET src=? WHERE id=(SELECT MAX(id) FROM calls WHERE chan=? AND kind='analog') "
                            "AND src=0 AND end>=?", (m["src"], self.id, int(now) - 2))
+                r = db.execute("SELECT uid FROM calls WHERE id=(SELECT MAX(id) FROM calls WHERE chan=? AND kind='analog')", (self.id,)).fetchone()
+                if r:
+                    alerts.check_call(r["uid"])
         live.send({"t": "calls"})
 
     def mdc_ids(self, start, end):

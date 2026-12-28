@@ -15,10 +15,13 @@ OBSERVED = {
         "basis": "Identified by the operator: sent by his own APX 8000 (ID 48207) with its talk permit tone enabled. "
                  "Not from published documentation.",
     },
+    **{sig: {"label": label, "confidence": "high", "basis": "Identified by the operator: captured from his own radios, 113 commanding 197, on Dec 28, 2026. "
+             "Not from published documentation."}
+       for sig, label in (("monitor", "Remote monitor"), ("disable", "Radio disable"), ("enable", "Radio enable"))},
 }
 LINK_SECONDS = 2.0  # a talk permit request is tied to a call from the same radio that starts this soon after it
 LINKED = ("talk_permit",)
-CALL_LOG = ("emergency", "status", "message", "page", "ack", "function")
+CALL_LOG = ("emergency", "status", "message", "page", "ack", "function", "monitor", "disable", "enable")
 
 FUNCTIONS = {0x0000: "Radio check", 0x007D: "Radio detach", 0x007E: "Radio enable", 0x007F: "Radio inhibit"}
 MAKERS = {0x00: "Standard", 0x01: "Standard", 0x68: "Kenwood", 0x90: "Motorola", 0xA4: "Harris", 0xD8: "Tait"}
@@ -159,7 +162,14 @@ def describe_csbk(d):
         return message("ack", "Private alert answered", last, first, True)
     if op == 0x27 and plain:
         return message("emergency", "Emergency alarm", last, first)
+    if op == 0x1D and fid == 0x10:  # turns on the other radio's microphone. The sender comes first, as in the commands below
+        return message("monitor", OBSERVED["monitor"]["label"], first, last, True)
     if op == 0x24 and fid == 0x10:
+        for code, sig in ((0x7E, "enable"), (0x7F, "disable")):
+            if d[3] == code:
+                return message(sig, OBSERVED[sig]["label"], first, last, True)
+            if d[3] == code | 0x80:  # no capture of this yet: a radio check is 00 and its answer 80, so these follow the same pattern
+                return message("function", OBSERVED[sig]["label"] + " answered", last, first, True)
         if d[3] == 0x00:  # the radio that asks comes first here, the other way around from an alert
             return message("function", "Radio check", first, last, True)
         if d[3] == 0x80:

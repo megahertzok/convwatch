@@ -14,7 +14,7 @@ function openSettings(want) {
 const showing = () => cats.find(s => !s.hidden)?.dataset.cat;
 async function refreshSettings() {
   const c = showing();
-  if (c === 'storage') await loadStats(); else if (c === 'receivers' && !last.public) await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') await drawNotes();
+  if (c === 'storage') await loadStats(); else if (c === 'receivers' && !last.public) await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') await drawNotes(); else if (c === 'watch') { await drawWatch(); drawSpeech((await api('init')).speech); }
 }
 function fill(form, s) { for (const i of form.elements) if (i.name in s && i.type !== 'radio') i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
 function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }
@@ -401,7 +401,7 @@ function drawAccount(d) {
 function drawSettings(d) {
   last = d; drawAccount(d);
   if (!me.admin) return;
-  drawChannelList(); $('#planbox').replaceChildren(...planText(d.plan, chanName)); drawReceivers(); drawKeys(); drawPeople(d);
+  drawExtras(d); drawChannelList(); $('#planbox').replaceChildren(...planText(d.plan, chanName)); drawReceivers(); drawKeys(); drawPeople(d);
   $('#f-scan').hidden = !d.plan.some(p => p.hops);
   const t = d.admin.tunnel; $('#f-public').public_host.value = S.public_host;
   $('#pub-state').textContent = t === 'on' ? `Tunnel is on for https://${S.public_host}. Signing in there needs a passkey or a one-time code.` : t === 'down' ? 'The tunnel is set up but not running. Run "sudo convwatch status" on the server.' : 'Off. This is optional. ConvWatch works fully on your own network without it.';

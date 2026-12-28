@@ -109,6 +109,13 @@ class Dmr(unittest.TestCase):
         self.assertEqual((a["title"], a["src"], a["tgt"]), ("Radio check", 2001, 2002))
         self.assertEqual((b["title"], b["src"], b["tgt"]), ("Radio check answered", 2002, 2001))
 
+    def test_remote_commands_captured_from_113_to_197(self):
+        for raw, sig, title in (("9D1000010000710000C5", "monitor", "Remote monitor"), ("A410007E0000710000C5", "enable", "Radio enable"),
+                                ("A410007F0000710000C5", "disable", "Radio disable")):
+            m = signaling.decode("CW-CSBK 1 " + raw)
+            self.assertEqual((m["sig"], m["title"], m["src"], m["tgt"], m["to_radio"]), (sig, title, 113, 197, True))
+            self.assertIn(sig, signaling.CALL_LOG)
+
     def test_emergency(self):
         a = signaling.decode("CW-CSBK 1 A71000000000640007D1")
         self.assertEqual((a["sig"], a["src"], a["tgt"]), ("emergency", 2001, 100))

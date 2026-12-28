@@ -71,7 +71,7 @@ jobs:
           REF: ${{ needs.check.outputs.ref }}
         run: |
           mkdir out
-          cp in/*/convwatch-decoder-*.tar.xz out/
+          cp in/ubuntu-24.04/*.tar.xz in/ubuntu-24.04-arm/*-aarch64.tar.xz out/
           sudo bash install.sh prebuilt-json out "https://github.com/$GITHUB_REPOSITORY/releases/download/decoder-$REF" > prebuilt.json
           mv prebuilt.json out/
           (cd out && sha256sum *.tar.xz > SHA256SUMS && cat SHA256SUMS)
