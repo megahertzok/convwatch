@@ -33,7 +33,7 @@
   </header>
   <main>
     <section id="channel" class="channel" aria-live="polite">
-      <div class="who"><span id="chan-name"></span><b id="chan-main"></b><span id="chan-sub"></span></div>
+      <div class="who"><span id="chan-name"></span><div id="chan-calls"></div></div>
       <dl class="meters">
         <div><dt>SNR</dt><dd id="m-snr"></dd></div>
         <div><dt>Voice errors</dt><dd id="m-err"></dd></div>
@@ -44,12 +44,13 @@
       <div class="stats" id="stats"></div>
       <form class="filters" id="filters">
         <label>Radio <input name="radio" placeholder="ID or name" autocomplete="off"></label>
-        <label>Talkgroup <input name="tg" inputmode="numeric" placeholder="ID" autocomplete="off"></label>
+        <label>Talkgroup <select name="tg" id="f-tg"><option value="">All talkgroups</option></select></label>
         <label>Type <select name="type">
           <option value="">All calls</option><option value="audio">Has recording</option><option value="emergency">Emergency</option>
           <option value="encrypted">Encrypted</option><option value="clear">Clear</option><option value="nokey">Encrypted, not decoded</option>
-          <option value="group">Group</option><option value="private">Private</option><option value="data">Data and signaling</option>
+          <option value="group">Group</option><option value="private">Private</option><option value="data">Data and signaling</option><option value="analog">Analog</option>
         </select></label>
+        <label>Sort by <select name="sort"><option value="newest">Newest first</option><option value="talkgroup">Talkgroup</option><option value="radio">Radio</option><option value="longest">Longest first</option></select></label>
         <a id="export" class="btn" href="api/calls.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export CSV</a>
       </form>
       <div class="scroll"><table class="calls"><thead><tr><th>Time</th><th>Radio</th><th>To</th><th>Type</th><th>Length</th><th>Recording</th></tr></thead><tbody id="calls"></tbody></table></div>
@@ -62,7 +63,7 @@
         <div class="io"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" accept=".csv,.txt,text/csv"></label><a class="btn" href="api/names.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export names</a></div>
         <p class="hint">Names replace the radio ID everywhere in ConvWatch. To import many, use a file with one ID,name pair per line.</p><p class="err" role="alert"></p></form>
       
-      <div class="scroll"><table><thead><tr><th>Radio ID</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th><th>First heard</th></tr></thead><tbody id="radios"></tbody></table></div>
+      <div class="scroll"><table><thead><tr><th>Radio ID</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th><th>First heard</th><th></th></tr></thead><tbody id="radios"></tbody></table></div>
       <p id="radios-empty" class="empty" hidden>No radio IDs heard or named yet.</p>
     </section>
     <section id="p-talkgroups" hidden>
@@ -70,7 +71,7 @@
         <label>Name <input name="name" maxlength="60" placeholder="Dispatch" required autocomplete="off"></label><button class="primary">Save name</button>
         <div class="io"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" accept=".csv,.txt,text/csv"></label><a class="btn" href="api/names.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export names</a></div>
         <p class="hint">Names replace the talkgroup ID everywhere in ConvWatch. To import many, use a file with one ID,name pair per line.</p><p class="err" role="alert"></p></form>
-      <div class="scroll"><table><thead><tr><th>Talkgroup</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th></tr></thead><tbody id="talkgroups"></tbody></table></div>
+      <div class="scroll"><table><thead><tr><th>Talkgroup</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Radios</th><th>Encryption heard</th><th>Last heard</th><th></th></tr></thead><tbody id="talkgroups"></tbody></table></div>
       <p id="talkgroups-empty" class="empty" hidden>No talkgroups heard or named yet.</p>
     </section>
     <section id="p-settings" class="settings" hidden>
@@ -81,12 +82,28 @@
         <label>Receiver type <select name="source"><option value="rtl">RTL-SDR dongle</option><option value="mmdvm">MMDVM board or hat</option></select></label>
         <label>Channel name <input name="name" maxlength="60"></label>
         <label>Repeater output (MHz) <input name="frequency_mhz" inputmode="decimal" placeholder="453.1250"></label>
-        <label>NAC, hex <input name="nac" maxlength="5" placeholder="Any"></label>
+        <label>Channel type <select name="mode"><option value="p25">P25</option><option value="dmr">DMR</option><option value="both">P25 and DMR</option><option value="analog">Analog FM</option></select></label>
+        </div>
+        <div class="grid" data-mode="p25 both">
+        <label class="check"><input name="nac_any" type="checkbox"> Decode any NAC (F7E)</label>
+        <label id="nac-one">Only this NAC, hex <input name="nac" maxlength="5" placeholder="293"></label>
+        </div>
+        <div class="grid" data-mode="dmr both" hidden>
+        <label>Color code (blank is any) <input name="color_code" inputmode="numeric" maxlength="2" placeholder="Any"></label>
+        <label>Timeslots <select name="slot"><option value="both">Both slots</option><option value="1">Slot 1 only</option><option value="2">Slot 2 only</option></select></label>
+        <p class="hint">Each slot is logged and recorded separately. Live listening mixes them when both are busy. AES-256 is the only DMR encryption ConvWatch can decode.</p>
+        </div>
+        <div class="grid" data-mode="analog" hidden>
+        <label>CTCSS or DCS (blank is any) <input name="tone" maxlength="6" placeholder="100.0 or D023N"></label>
+        <label>Channel width <select name="analog_width"><option value="wide">Wide, 25 kHz</option><option value="narrow">Narrow, 12.5 kHz</option></select></label>
+        <label>Squelch <select name="squelch"><option value="auto">Signal level</option><option value="noise">Noise, like a radio</option></select></label>
+        <label>Squelch margin, dB (0 is default) <input name="squelch_margin" type="number" min="0" max="30"></label>
+        <p class="hint">Raise the margin if noise opens the squelch. Lower it if weak signals are missed. Analog calls carry no radio ID.</p>
         </div>
         <div class="grid" data-source="rtl">
         <label>Dongle number or serial <input name="device"></label>
         <label>Gain, dB (0 is automatic) <input name="gain" type="number" min="0" max="49"></label>
-        <label>Modulation <select name="modulation"><option value="c4fm">C4FM (normal repeater)</option><option value="cqpsk">CQPSK / LSM (simulcast)</option><option value="auto">Automatic</option></select></label>
+        <label data-mode="p25 both">Modulation <select name="modulation"><option value="c4fm">C4FM (normal repeater)</option><option value="cqpsk">CQPSK / LSM (simulcast)</option><option value="auto">Automatic</option></select></label>
         <label>PPM correction <input name="ppm" type="number" min="-200" max="200"></label>
         <label class="check"><input name="auto_ppm" type="checkbox"> Correct frequency drift automatically</label>
         <label class="check"><input name="bias_tee" type="checkbox"> Send antenna power (bias tee)</label>

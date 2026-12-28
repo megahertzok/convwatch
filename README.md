@@ -1,6 +1,6 @@
 # ConvWatch
 
-GenWatch for conventional. ConvWatch monitors one conventional P25 repeater from a Raspberry Pi, records every
+GenWatch for conventional. ConvWatch monitors one conventional P25, DMR or analog channel from a Raspberry Pi, records every
 transmission, and shows who talked, when, and how in a web page served by the Pi.
 
 - Live channel display: radio ID, talkgroup, call type, emergency, encryption and signal quality
@@ -33,8 +33,20 @@ Accept it once, sign in, and set the frequency under Settings.
 | Signal strength display | Yes | No |
 | Simulcast (LSM) systems | Yes, set modulation to CQPSK | No |
 | Setup | Plug it in | Plug it in. A GPIO hat also needs the serial port turned on in Settings |
+| Channel types | P25, DMR, analog FM | P25 only |
 
 An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never sends the board anything to transmit.
+
+## Channel types
+
+- **P25:** decodes any NAC (F7E) unless you limit it to one. Talkgroups are picked up from the traffic. Sort or filter
+  calls by talkgroup, and see on the Talkgroups page which keys each one uses.
+- **DMR:** conventional (Tier II) and simplex. Each timeslot is logged and recorded on its own. Limit it to one color code
+  or slot if you need to. AES-256 is the only DMR encryption supported.
+- **P25 and DMR:** listens for both on the same frequency.
+- **Analog FM:** records each transmission with its CTCSS or DCS tone. Analog carries no radio ID.
+
+Analog and digital cannot be monitored at the same time.
 
 ## AES-256 keys
 

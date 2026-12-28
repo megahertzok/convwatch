@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""ConvWatch: runs DSD-neo on one conventional P25 channel, logs calls, serves the web GUI.
+"""ConvWatch: runs DSD-neo on one conventional P25, DMR or analog channel, logs calls, serves the web GUI.
 
 Two listeners: HTTPS on the local network (password), and plain HTTP on loopback for a
 Cloudflare tunnel (passkeys only, and no access to keys or system tasks). Keys, settings, recordings and the call log live in the data
 directory, never in the source tree.
 """
-import base64, collections, csv, hashlib, hmac, io, json, os, queue, re, secrets, shutil
+import array, base64, collections, csv, hashlib, hmac, io, json, os, queue, re, secrets, select, shutil
 import signal, socket, sqlite3, ssl, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,14 +22,15 @@ CERT = os.environ.get("CONVWATCH_CERT", "/etc/convwatch/cert.pem")
 CERTKEY = os.environ.get("CONVWATCH_CERTKEY", "/etc/convwatch/key.pem")
 ADMIN = os.environ.get("CONVWATCH_ADMIN", "/var/lib/convwatch-admin")
 ADMIN_ACTIONS = ("update", "rtl-driver", "serial-setup", "reboot", "tunnel-on", "tunnel-off")
-API_PORT, AUDIO_PORT, MODEM_PORT = 9911, 23456, 7355
+API_PORT, AUDIO_PORT, MODEM_PORT = 9911, 23456, 7355  # analog audio arrives on AUDIO_PORT + 2
 os.umask(0o077)
 REC = os.path.join(DATA, "recordings")
 os.makedirs(REC, exist_ok=True)
 P = lambda name: os.path.join(DATA, name)
 
 DEFAULTS = {
-    "name": "P25 Repeater", "frequency_mhz": None, "nac": "", "source": "rtl",
+    "name": "P25 Repeater", "frequency_mhz": None, "mode": "p25", "nac": "", "source": "rtl",
+    "color_code": "", "slot": "both", "tone": "", "squelch": "auto", "squelch_margin": 0, "analog_width": "wide",
     "device": "0", "gain": 0, "ppm": 0, "auto_ppm": False, "modulation": "c4fm", "bias_tee": False,
     "modem_port": "", "modem_baud": 115200, "modem_offset": 0, "modem_level": 50, "modem_invert": False,
     "audio_days": 30, "max_gb": 8, "log_days": 365, "auto_update": False, "public_host": "",
@@ -91,12 +92,32 @@ def clean_settings(new):
     s["gain"] = number(s["gain"], 0, 49, "Gain", int)
     s["ppm"] = number(s["ppm"], -200, 200, "PPM", int)
     s["nac"] = str(s["nac"]).strip().upper().removeprefix("0X")
+    if s["nac"] in ("F7E", "F7F"):  # the P25 codes that mean "any NAC"
+        s["nac"] = ""
     if s["nac"] and not (re.fullmatch(r"[0-9A-F]{1,3}", s["nac"]) and 0 < int(s["nac"], 16) < 0xFFF):
         raise Bad("NAC must be hex, 001 to FFE. Leave it blank to accept any.")
+    if s["mode"] not in ("p25", "dmr", "both", "analog"):
+        raise Bad("Unknown channel type.")
+    s["color_code"] = str(s["color_code"]).strip()
+    if s["color_code"]:
+        s["color_code"] = str(number(s["color_code"], 0, 15, "Color code", int))
+    if s["slot"] not in ("both", "1", "2") or s["squelch"] not in ("auto", "noise") or \
+            s["analog_width"] not in ("wide", "narrow"):
+        raise Bad("Unknown channel option.")
+    s["squelch_margin"] = number(s["squelch_margin"], 0, 30, "Squelch margin (dB)", int)
+    if 0 < s["squelch_margin"] < 3:
+        raise Bad("Squelch margin must be 3 to 30 dB, or 0 for the default.")
+    s["tone"] = str(s["tone"]).strip().upper()
+    if re.fullmatch(r"\d{2,3}(\.\d)?", s["tone"]) and 60 <= float(s["tone"]) <= 260:
+        s["tone"] = f"{float(s['tone']):.1f}"
+    elif s["tone"] and not re.fullmatch(r"D[0-7]{3}[NI]", s["tone"]):
+        raise Bad("Tone must be a CTCSS tone such as 100.0, or a DCS code such as D023N.")
     if s["modulation"] not in ("c4fm", "cqpsk", "auto"):
         raise Bad("Unknown modulation.")
     if s["source"] not in ("rtl", "mmdvm"):
         raise Bad("Unknown receiver type.")
+    if s["source"] == "mmdvm" and s["mode"] != "p25":
+        raise Bad("An MMDVM board only works for P25 here. Use an RTL-SDR for DMR or analog.")
     for k in ("bias_tee", "auto_update", "auto_ppm", "modem_invert"):
         s[k] = bool(s[k])
     s["modem_port"] = str(s["modem_port"]).strip()
@@ -164,7 +185,11 @@ CREATE TABLE IF NOT EXISTS calls(
 CREATE INDEX IF NOT EXISTS calls_start ON calls(start);
 CREATE INDEX IF NOT EXISTS calls_src ON calls(src);
 CREATE TABLE IF NOT EXISTS names(type TEXT, id INTEGER, name TEXT, PRIMARY KEY(type, id));
+CREATE INDEX IF NOT EXISTS calls_tgt ON calls(tgt);
 """)
+for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT"):  # added after the first release
+    if column.split()[0] not in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
+        db.execute("ALTER TABLE calls ADD COLUMN " + column)
 
 
 def q(sql, *args):
@@ -211,7 +236,7 @@ class Hub:
 
 
 live, audio = Hub(100), Hub(25)
-state = {"decoder": "starting", "message": "", "call": None, "snr": None, "cfo": None, "voice_errs": None,
+state = {"decoder": "starting", "message": "", "calls": [], "snr": None, "cfo": None, "voice_errs": None,
          "gain": None, "modem": None, "modem_text": ""}
 
 
@@ -245,12 +270,27 @@ class Decoder:
             a.append("--auto-ppm")
         # Locked C4FM matters: with automatic modulation DSD-neo often misses the header that
         # starts a call after idle time, which mutes the start of an encrypted call.
-        a += ["-f1"] + {"c4fm": ["-mc"], "cqpsk": ["-mq"], "auto": []}[s["modulation"]]
+        a.append({"p25": "-f1", "dmr": "-fs", "both": "-ft", "analog": "-fA"}[s["mode"]])
+        if s["mode"] in ("p25", "both"):
+            a += {"c4fm": ["-mc"], "cqpsk": ["-mq"], "auto": []}[s["modulation"]]
+            if s["nac"]:
+                a += ["--nac-allow", s["nac"].zfill(3)]
+        elif s["mode"] == "dmr":
+            a.append("-mc")
+        if s["mode"] in ("dmr", "both"):
+            if s["color_code"]:
+                a += ["--dcc-allow", s["color_code"]]
+            if s["slot"] != "both":
+                a += ["--slot-allow", s["slot"]]
+        if s["mode"] == "analog":
+            a += ["--squelch", s["squelch"] + (f"+{s['squelch_margin']}" if s["squelch_margin"] else ""),
+                  "--nfm-bandwidth-hz", {"wide": "16000", "narrow": "11000"}[s["analog_width"]],
+                  "--analog-record-max-gap-ms", "1000"]
+            if s["tone"]:
+                a += ["--tone-allow", s["tone"]]
         a += ["-o", f"udp:127.0.0.1:{AUDIO_PORT}", "-P", "-7", REC, "--wav-journal", P("journal.jsonl"),
               "--api", str(API_PORT), "--api-token-file", P("api.token")]
-        if s["nac"]:
-            a += ["--nac-allow", s["nac"].zfill(3)]
-        if keys:
+        if keys and s["mode"] != "analog":
             a += ["-K", P("keys.csv")]
         return a
 
@@ -287,7 +327,7 @@ class Decoder:
             write_private(P("api.token"), secrets.token_hex(24) + "\n")
             self.log.clear()
             started = time.time()
-            set_state(decoder="starting", message="", call=None)
+            set_state(decoder="starting", message="", calls=[])
             try:
                 with lock:
                     argv = self.argv()
@@ -305,7 +345,7 @@ class Decoder:
             if self.changed:
                 delay = 3
                 continue
-            set_state(decoder="error", message=self.explain(code), call=None)
+            set_state(decoder="error", message=self.explain(code), calls=[])
             delay = 3 if time.time() - started > 60 else min(delay * 2, 60)
             self.wake.wait(delay)
 
@@ -332,7 +372,16 @@ def on_modem(ok, text):
 modem = mmdvm.Source(MODEM_PORT, on_modem, decoder.note)
 
 
+def tone_text(row):
+    v = row.get("receive_value") or 0
+    if not row.get("receive_known"):
+        return ""
+    return {4: f"CTCSS {v / 10:.1f}", 5: f"DCS D{v >> 1:03o}{'NI'[v & 1]}"}.get(row.get("receive_kind"), "")
+
+
 def call_kind(row):
+    if row.get("analog_mode"):
+        return "analog"
     text = row.get("event", "")
     for word, kind in (("Private", "private"), ("Group", "group"), ("Telephone", "phone"), ("Interconnect", "phone")):
         if word in text:
@@ -341,7 +390,9 @@ def call_kind(row):
 
 
 def on_event(row):
-    if row.get("category") not in (2, 3, 4) or not (row.get("source_id") or row.get("target_id") or row.get("text")):
+    analog = bool(row.get("analog_mode"))
+    if row.get("category") not in (2, 3, 4) or \
+            not (analog or row.get("source_id") or row.get("target_id") or row.get("text")):
         return
     # The recording journal names the ring as 16 hex digits, the API as decimal.
     uid = f"{int(row['ring']):016X}-{row['slot']}-{row['push']}"
@@ -350,19 +401,26 @@ def on_event(row):
     detail = " ".join(x for x in (row.get("text"), row.get("gps")) if x)
     if row["category"] != 2 and not detail:
         detail = re.sub(r"^\S+ \S+ ", "", row.get("event", "")).strip()
+    code = {row.get("access_code_kind"): row.get("access_code")}  # 1 is a DMR color code, 2 a P25 NAC
+    dmr = row.get("access_code_kind") == 1 or " DMR " in row.get("event", "")
     with lock:
         db.execute(
-            """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
+            """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,proto,slot,cc,tone)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
             src=excluded.src,tgt=excluded.tgt,kind=excluded.kind,emergency=excluded.emergency,enc=excluded.enc,
             alg=excluded.alg,kid=excluded.kid,nac=excluded.nac,freq=excluded.freq,talker=excluded.talker,
-            detail=excluded.detail""",
+            detail=excluded.detail,proto=excluded.proto,slot=excluded.slot,cc=excluded.cc,tone=excluded.tone""",
             (uid, row.get("event_start_time") or end, end, row.get("source_id") or 0, row.get("target_id") or 0,
              call_kind(row), 1 if row.get("emergency") else 0, enc, row.get("enc_alg") if enc else None,
              row.get("enc_key") if enc else None,
-             row.get("access_code") if row.get("access_code_kind") == 2 else None,
-             row.get("freq_hz") or round(settings["frequency_mhz"] * 1e6), row.get("alias") or "", detail[:500]))
+             code.get(2),
+             row.get("freq_hz") or round(settings["frequency_mhz"] * 1e6), row.get("alias") or "", detail[:500],
+             "Analog" if analog else "DMR" if dmr else "P25",
+             (row.get("receive_slot") or row["slot"] + 1) if dmr else None, code.get(1), tone_text(row) if analog else None))
     live.send({"t": "calls"})
+
+
+AES256 = (0x84, 0x25)  # P25 and DMR algorithm numbers
 
 
 def on_message(m):
@@ -370,15 +428,13 @@ def on_message(m):
     if t == "event":
         on_event(m["row"])
     elif t == "call":
-        active = next((s for s in m["slots"] if s["state"] == 2), None)
-        if active:
-            a = active
-            set_state(call={"src": a["src_id"], "tgt": a["tg_id"], "enc": a["enc"], "alg": a["algid"],
-                            "kid": a["kid"], "emergency": a["emergency"], "ms": a["elapsed_ms"],
-                            "kind": "private" if a["kind"] == 3 else "group",
-                            "have_key": not a["enc"] or (a["algid"] == 0x84 and f"{a['kid']:04X}" in keys)})
-        else:
-            set_state(call=None)
+        set_state(calls=[{
+            "src": a["src_id"], "tgt": a["tg_id"], "enc": a["enc"], "alg": a["algid"], "kid": a["kid"],
+            "emergency": a["emergency"], "ms": a["elapsed_ms"], "slot": a["slot"] + 1 if a["protocol_label"] == "DMR" else None,
+            "kind": "analog" if a["analog_mode"] else "private" if a["kind"] == 3 else "group",
+            "tone": tone_text(a) if a["analog_mode"] else "",
+            "have_key": not a["enc"] or (a["algid"] in AES256 and f"{a['kid']:04X}" in keys)}
+            for a in m["slots"] if a["state"] == 2])
     elif t == "metrics":
         r = lambda v, n=1: None if v is None else round(v, n)
         gain = m.get("tuner_gain_tenth_db")
@@ -466,10 +522,20 @@ def journal_loop():
 
 
 def audio_loop():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", AUDIO_PORT))
+    """Turn whatever the decoder sends into one format for browsers: 8 kHz mono."""
+    socks = {}
+    for port in (AUDIO_PORT, AUDIO_PORT + 2):
+        socks[port] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        socks[port].bind(("127.0.0.1", port))
     while True:
-        audio.send(s.recv(65536))
+        for sock in select.select(list(socks.values()), [], [])[0]:
+            data = sock.recv(65536)
+            pcm = array.array("h", data[:len(data) // 2 * 2])
+            if sock is socks[AUDIO_PORT + 2]:  # analog: 48 kHz mono
+                pcm = array.array("h", (sum(pcm[i:i + 6]) // 6 for i in range(0, len(pcm) - 5, 6)))
+            elif settings["mode"] in ("dmr", "both") and len(pcm) == 320:  # two slots side by side
+                pcm = array.array("h", ((a + b) // 2 for a, b in zip(pcm[::2], pcm[1::2])))
+            audio.send(pcm.tobytes())
 
 
 def rec_path(name):
@@ -584,7 +650,7 @@ def ask_admin(action):
 
 
 # ---------------------------------------------------------------- web
-CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,wav IS NOT NULL AS has_audio,ms"
+CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms"
 
 
 def call_filter(a):
@@ -601,7 +667,13 @@ def call_filter(a):
     if g("tg").isdigit():
         where.append("tgt=? AND kind!='private'")
         args.append(int(g("tg")))
-    extra = {"emergency": "emergency=1", "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL",
+    if g("slot") in ("1", "2"):
+        where.append("slot=?")
+        args.append(int(g("slot")))
+    if g("tone"):
+        where.append("tone=?")
+        args.append(g("tone"))
+    extra = {"analog": "kind='analog'", "emergency": "emergency=1", "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL",
              "nokey": "enc=1 AND wav IS NULL", "private": "kind='private'", "group": "kind='group'",
              "data": "kind IN ('data','control')"}.get(g("type"))
     if extra:
@@ -610,6 +682,9 @@ def call_filter(a):
         where.append("id<?")
         args.append(int(g("before")))
     return " AND ".join(where), args
+
+
+SORTS = {"newest": "id DESC", "talkgroup": "kind='private', tgt, id DESC", "radio": "src, id DESC", "longest": "ms DESC, id DESC"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -680,7 +755,10 @@ class Handler(BaseHTTPRequestHandler):
                                    "passkeys": [{k: p.get(k) for k in ("id", "name", "added", "used")} for p in pk.all()]})
             if u.path == "/api/calls":
                 w, args = call_filter(a)
-                return self.reply(q(f"SELECT {CALL_COLS} FROM calls WHERE {w} ORDER BY id DESC LIMIT 100", *args))
+                order = SORTS.get(a.get("sort", [""])[0], SORTS["newest"])
+                skip = a.get("offset", ["0"])[0]
+                return self.reply(q(f"SELECT {CALL_COLS} FROM calls WHERE {w} ORDER BY {order} LIMIT 100 OFFSET ?",
+                                    *args, int(skip) if skip.isdigit() and len(skip) < 10 else 0))
             if u.path == "/api/calls.csv":
                 return self.export(a)
             if u.path == "/api/stats":
@@ -689,10 +767,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Named IDs are listed even before they are heard.
                 kind, col, more = (("radio", "src", "") if u.path == "/api/radios" else ("tg", "tgt", "AND kind!='private'"))
                 return self.reply(q(f"""SELECT i.id, COALESCE(c.calls,0) AS calls, COALESCE(c.ms,0) AS ms, c.first, c.last,
-                    COALESCE(c.emergencies,0) AS emergencies, COALESCE(c.talker,'') AS talker
+                    COALESCE(c.emergencies,0) AS emergencies, COALESCE(c.talker,'') AS talker, c.keys, c.radios
                     FROM (SELECT {col} AS id FROM calls WHERE {col}>0 {more} UNION SELECT id FROM names WHERE type='{kind}') i
                     LEFT JOIN (SELECT {col} AS id, COUNT(*) AS calls, SUM(ms) AS ms, MIN(start) AS first, MAX(start) AS last,
-                    SUM(emergency) AS emergencies, MAX(talker) AS talker FROM calls WHERE {col}>0 {more} GROUP BY {col}) c
+                    SUM(emergency) AS emergencies, MAX(talker) AS talker, COUNT(DISTINCT src) AS radios,
+                    GROUP_CONCAT(DISTINCT CASE WHEN enc THEN COALESCE(kid,0) ELSE -1 END) AS keys FROM calls WHERE {col}>0 {more} GROUP BY {col}) c
                     ON c.id=i.id ORDER BY c.last IS NULL, c.last DESC, i.id"""))
             if u.path == "/api/log":
                 return self.reply({"lines": list(decoder.log)[-200:]})
@@ -740,7 +819,8 @@ class Handler(BaseHTTPRequestHandler):
         n, out = names(), io.StringIO()
         c = csv.writer(out)
         c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
-                    "encrypted", "algorithm", "key_id", "nac", "frequency_mhz", "recording", "detail"])
+                    "encrypted", "algorithm", "key_id", "nac", "color_code", "slot", "tone", "protocol",
+                    "frequency_mhz", "recording", "detail"])
         safe = lambda s: "'" + s if s and s[0] in "=+-@\t\r" else s  # spreadsheets run these as formulas
         for r in q(f"SELECT * FROM calls WHERE {w} ORDER BY id DESC", *args):
             who = n["radio"] if r["kind"] == "private" else n["tg"]
@@ -748,7 +828,8 @@ class Handler(BaseHTTPRequestHandler):
                         "" if r["ms"] is None else r["ms"] / 1000, r["src"], safe(n["radio"].get(r["src"], "")), r["tgt"],
                         safe(who.get(r["tgt"], "")), r["kind"], r["emergency"], r["enc"],
                         "" if r["alg"] is None else f"{r['alg']:02X}", "" if r["kid"] is None else f"{r['kid']:04X}",
-                        "" if r["nac"] is None else f"{r['nac']:03X}", "" if not r["freq"] else r["freq"] / 1e6,
+                        "" if r["nac"] is None else f"{r['nac']:03X}", r["cc"], r["slot"], r["tone"], r["proto"],
+                        "" if not r["freq"] else r["freq"] / 1e6,
                         r["wav"] or "", safe(r["detail"] or "")])
         self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
 
@@ -909,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             b = {k: v for k, v in b.items() if k not in ("public_host", "auto_update")}
         with lock:
             new = clean_settings(b)
-            radio = ("frequency_mhz", "device", "gain", "ppm", "nac", "modulation", "bias_tee",
+            radio = ("mode", "color_code", "slot", "tone", "squelch", "squelch_margin", "analog_width", "frequency_mhz", "device", "gain", "ppm", "nac", "modulation", "bias_tee",
                      "source", "auto_ppm", "modem_port", "modem_baud", "modem_offset", "modem_level", "modem_invert")
             changed = any(new[k] != settings[k] for k in radio)
             settings = new

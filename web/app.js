@@ -21,27 +21,30 @@ const secs = ms => ms == null ? '' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' 
 const air = ms => { const m = Math.round(ms / 60000); return ms < 60000 ? Math.round(ms / 1000) + ' s' : m < 60 ? m + ' min' : (m / 60).toFixed(1) + ' h'; };
 const when = t => { const d = new Date(t * 1000), day = d.toDateString() === new Date().toDateString(); return (day ? '' : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ') + d.toLocaleTimeString([], {hour12: false}); };
 const label = (type, id) => id ? names[type][id] || String(id) : 'Unknown';
-const alg = a => ({0x84: 'AES-256', 0x81: 'DES', 0x83: '3DES', 0x85: 'AES-128', 0xAA: 'ADP'})[a] || 'ALG ' + hex(a || 0, 2);
+const alg = a => ({0x84: 'AES-256', 0x81: 'DES', 0x83: '3DES', 0x85: 'AES-128', 0xAA: 'ADP', 0x21: 'RC4', 0x22: 'DES', 0x24: 'AES-128', 0x25: 'AES-256'})[a] || (a ? 'ALG ' + hex(a, 2) : 'Privacy');
 
 // ---- live channel
+function describe(c) {
+  const a = c.kind === 'analog';
+  return {main: a ? 'Analog call' : label('radio', c.src) + ' to ' + label(c.kind === 'private' ? 'radio' : 'tg', c.tgt),
+    sub: [c.slot ? 'Slot ' + c.slot : '', c.emergency ? 'EMERGENCY' : '', a ? c.tone || 'No tone' : c.kind === 'private' ? 'Private call' : 'Group call',
+      a ? '' : c.enc ? alg(c.alg) + ', key ' + hex(c.kid, 4) + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)].filter(Boolean).join(', ')};
+}
 function drawChannel() {
-  const c = state.call, box = $('#channel');
+  const cs = state.calls || [], box = $('#channel');
   box.className = 'channel';
   $('#chan-name').textContent = [S.name, S.frequency_mhz ? S.frequency_mhz.toFixed(4) + ' MHz' : ''].filter(Boolean).join(', ');
-  let main, sub = '';
-  if (state.decoder === 'running' && c) {
-    main = label('radio', c.src) + ' to ' + label(c.kind === 'private' ? 'radio' : 'tg', c.tgt);
-    const bits = [c.emergency ? 'EMERGENCY' : '', c.kind === 'private' ? 'Private call' : 'Group call',
-      c.enc ? alg(c.alg) + ', key ' + hex(c.kid, 4) + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)];
-    sub = bits.filter(Boolean).join(', ');
-    box.classList.add(c.emergency ? 'emerg' : c.have_key ? 'on' : 'nokey');
-  } else if (state.decoder === 'running' && S.source === 'mmdvm' && !state.modem) { main = state.modem === false ? 'Modem problem' : 'Starting modem'; if (state.modem === false) { sub = state.modem_text; box.classList.add('bad'); } }
-  else if (state.decoder === 'running') main = 'Channel idle';
-  else if (state.decoder === 'setup') { main = 'Not set up yet'; sub = state.message; }
-  else if (state.decoder === 'starting') main = 'Starting decoder';
-  else if (state.decoder === 'offline') { main = 'Lost contact with the Pi'; sub = 'Reconnecting.'; box.classList.add('bad'); }
-  else { main = 'Decoder stopped'; sub = state.message; box.classList.add('bad'); }
-  $('#chan-main').textContent = main; $('#chan-sub').textContent = sub;
+  let rows = [{main: 'Channel idle', sub: ''}];
+  const bad = (main, sub) => { rows = [{main, sub}]; box.classList.add('bad'); };
+  if (state.decoder === 'running' && cs.length) {
+    rows = cs.map(describe);
+    box.classList.add(cs.some(c => c.emergency) ? 'emerg' : cs.some(c => c.have_key) ? 'on' : 'nokey');
+  } else if (state.decoder === 'setup') rows = [{main: 'Not set up yet', sub: state.message}];
+  else if (state.decoder === 'starting') rows = [{main: 'Starting decoder', sub: ''}];
+  else if (state.decoder === 'offline') bad('Lost contact with the Pi', 'Reconnecting.');
+  else if (state.decoder !== 'running') bad('Decoder stopped', state.message);
+  else if (S.source === 'mmdvm' && !state.modem) state.modem === false ? bad('Modem problem', state.modem_text) : rows = [{main: 'Starting modem', sub: ''}];
+  $('#chan-calls').replaceChildren(...rows.map(x => el('div', {}, el('b', {textContent: x.main}), el('span', {textContent: x.sub}))));
   const on = state.decoder === 'running';
   $('#m-snr').textContent = on && state.snr != null ? state.snr.toFixed(1) + ' dB' : '–';
   $('#m-err').textContent = on && state.voice_errs != null ? state.voice_errs + ' /frame' : '–';
@@ -51,7 +54,7 @@ let es;
 function connect() {
   es?.close(); es = new EventSource('api/live');
   es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannel(); } else later(); };
-  es.onerror = () => { state = {...state, decoder: 'offline', call: null}; drawChannel(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
+  es.onerror = () => { state = {...state, decoder: 'offline', calls: []}; drawChannel(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
 function later() { clearTimeout(later.t); later.t = setTimeout(guard(refresh), 300); }
@@ -62,27 +65,49 @@ function callRow(c) {
   const t = [];
   const tag = (txt, cls) => t.push(el('span', {className: 'tag ' + cls, textContent: txt}));
   if (c.emergency) tag('Emergency', 't-emerg');
-  tag(({group: 'Group', private: 'Private', phone: 'Phone', data: 'Data', control: 'Signaling', voice: 'Voice'})[c.kind] || c.kind, 't-dim');
+  tag(({group: 'Group', private: 'Private', phone: 'Phone', analog: 'Analog', data: 'Data', control: 'Signaling', voice: 'Voice'})[c.kind] || c.kind, 't-dim');
   if (c.enc) tag(alg(c.alg) + ' ' + hex(c.kid || 0, 4) + (c.has_audio ? '' : ', not decoded'), c.has_audio ? 't-ok' : 't-no');
-  else if (!['data', 'control'].includes(c.kind)) tag('Clear', 't-dim');
+  else if (!['data', 'control', 'analog'].includes(c.kind)) tag('Clear', 't-dim');
+  if (c.proto === 'DMR') tag('DMR slot ' + c.slot, 't-dim');
   const who = (type, id, extra) => { const n = names[type][id]; const td = el('td', {}, n || (id ? String(id) : 'Unknown')); const s = [n ? id : '', extra].filter(Boolean).join(', '); if (s) td.append(el('small', {textContent: s})); return td; };
   const act = el('td');
   if (c.has_audio) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c); act.append(b); }
   const type = el('td', {}, ...t); if (c.detail) type.append(el('small', {textContent: c.detail}));
-  const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), who('radio', c.src, c.talker),
-    who(c.kind === 'private' ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : ''), type,
+  const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), c.kind === 'analog' ? el('td', {textContent: 'No ID'}) : who('radio', c.src, c.talker),
+    c.kind === 'analog' ? el('td', {textContent: c.tone || 'No tone'}) : who(c.kind === 'private' ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : c.cc != null ? 'Color code ' + c.cc : ''), type,
     el('td', {textContent: secs(c.ms ?? (c.kind === 'data' || c.kind === 'control' ? null : (c.end - c.start) * 1000))}), act);
   tr.dataset.id = c.id; return tr;
 }
-let expanded = false;
+let shown = 0, group;
+const groupOf = {
+  talkgroup: c => c.kind === 'private' ? 'Private calls' : c.kind === 'analog' ? 'Analog' : c.tgt ? 'Talkgroup ' + (names.tg[c.tgt] ? `${names.tg[c.tgt]} (${c.tgt})` : c.tgt) : 'No talkgroup',
+  radio: c => c.src ? label('radio', c.src) + (names.radio[c.src] ? ` (${c.src})` : '') : 'No radio ID'};
 async function loadCalls(more) {
-  const rows = await api('calls?' + query(more ? {before: oldest} : {}));
-  if (more) { expanded = true; $('#calls').append(...rows.map(callRow)); }
-  else { if (!expanded) $('#calls').replaceChildren(...rows.map(callRow)); else for (const c of rows.reverse()) { const old = $(`#calls tr[data-id="${c.id}"]`); old ? old.replaceWith(callRow(c)) : $('#calls').prepend(callRow(c)); } }
-  if (more || !expanded) { oldest = rows.length ? Math.min(...rows.map(c => c.id)) : oldest; $('#more').hidden = rows.length < 100; }
-  const none = !$('#calls').children.length, filtered = [...query().values()].some(Boolean);
+  const sort = $('#filters').sort.value, body = $('#calls');
+  if (!more && shown > 100 && sort !== 'newest') return;  // do not reshuffle a long list someone is reading
+  const rows = await api('calls?' + query(more ? sort === 'newest' ? {before: oldest} : {offset: shown} : {}));
+  if (!more && shown > 100) {
+    for (const c of rows.reverse()) { const old = body.querySelector(`tr[data-id="${c.id}"]`); old ? old.replaceWith(callRow(c)) : body.prepend(callRow(c)); }
+  } else {
+    if (!more) { shown = 0; group = null; }
+    const out = [];
+    for (const c of rows) {
+      const g = groupOf[sort]?.(c);
+      if (g && g !== group) { const th = el('th', {textContent: g, colSpan: 6}); th.scope = 'rowgroup'; out.push(el('tr', {className: 'group'}, th)); group = g; }
+      out.push(callRow(c));
+    }
+    more ? body.append(...out) : body.replaceChildren(...out);
+    shown += rows.length; if (rows.length) oldest = Math.min(...rows.map(c => c.id));
+    $('#more').hidden = rows.length < 100;
+  }
+  const none = !body.children.length, f = query(); f.delete('sort');
   $('#calls-empty').hidden = !none;
-  $('#calls-empty').textContent = filtered ? 'No calls match these filters.' : 'No calls yet. They appear here as soon as someone keys up.';
+  $('#calls-empty').textContent = [...f.values()].some(Boolean) ? 'No calls match these filters.' : 'No calls yet. They appear here as soon as someone keys up.';
+}
+async function loadTalkgroupList() {
+  const s = $('#f-tg'), keep = s.value, rows = await api('talkgroups');
+  s.replaceChildren(el('option', {value: '', textContent: 'All talkgroups'}), ...rows.sort((a, b) => a.id - b.id).map(t => el('option', {value: t.id, textContent: names.tg[t.id] ? `${names.tg[t.id]} (${t.id})` : t.id})));
+  s.value = keep; if (s.selectedIndex < 0) s.value = '';
 }
 async function loadStats() {
   const s = await api('stats'), max = Math.max(1, ...s.hours.map(h => h[1]));
@@ -103,6 +128,8 @@ function play(c) {
 function mark() { const on = !$('#audio').paused; document.querySelectorAll('#calls tr').forEach(r => { const me = +r.dataset.id === playingId; r.classList.toggle('now', me); r.querySelector('.play')?.setAttribute('aria-pressed', me && on); }); }
 for (const e of ['play', 'pause', 'ended']) $('#audio').addEventListener(e, mark);
 
+const keyText = k => k ? k.split(',').map(Number).sort((a, b) => a - b).map(n => n < 0 ? 'Clear' : 'Key ' + hex(n, 4)).join(', ') : '';
+
 // ---- radios and talkgroups
 async function loadNames(kind) {
   const type = kind === 'radios' ? 'radio' : 'tg', rows = await api(kind), body = $('#' + kind);
@@ -113,12 +140,14 @@ async function loadNames(kind) {
     i.setAttribute('aria-label', 'Name for ' + r.id);
     i.onkeydown = e => { if (e.key === 'Enter') i.blur(); };
     i.onchange = guard(async () => { await api('name', {type, id: r.id, name: i.value}); names[type][r.id] = i.value.trim(); drawChannel(); toast('Name saved'); });
-    return el('tr', {}, el('td', {textContent: r.id}), el('td', {}, i), cell('Calls', r.calls), cell('Airtime', air(r.ms)), cell('Last', r.last ? when(r.last) : 'Never'), ...(type === 'radio' ? [cell('First', r.first ? when(r.first) : '')] : []));
+    const b = el('button', {textContent: 'Show calls'}), show = el('td', {}, b); b.disabled = !r.calls;
+    b.onclick = guard(async () => { await loadTalkgroupList(); const f = $('#filters'); f.reset(); f.elements[type === 'tg' ? 'tg' : 'radio'].value = r.id; f.oninput(); location.hash = 'calls'; });
+    return el('tr', {}, el('td', {textContent: r.id}), el('td', {}, i), cell('Calls', r.calls), cell('Airtime', air(r.ms)), ...(type === 'tg' ? [cell('Radios', r.radios || 0), cell('Encryption', keyText(r.keys))] : []), cell('Last', r.last ? when(r.last) : 'Never'), ...(type === 'radio' ? [cell('First', r.first ? when(r.first) : '')] : []), show);
   }));
   $('#' + kind + '-empty').hidden = rows.length > 0;
 }
 async function refresh() {
-  if (page === 'calls') await Promise.all([loadCalls(), loadStats()]);
+  if (page === 'calls') await Promise.all([loadCalls(), loadStats(), loadTalkgroupList()]);
   else if (page !== 'settings') await loadNames(page);
 }
 
@@ -154,8 +183,14 @@ async function listen() {
 }
 
 // ---- settings
-function fill(form, s) { for (const i of form.elements) if (i.name in s) i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
-function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }
+function fill(form, s) {
+  if ('nac' in s) s = {...s, nac_any: !s.nac};
+  for (const i of form.elements) if (i.name in s) i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
+function read(form) {
+  const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value;
+  if (o.nac_any) o.nac = ''; else if ('nac_any' in o && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.');
+  return o;
+}
 function drawKeys() {
   $('#keys').replaceChildren(...keys.map(k => {
     const b = el('button', {type: 'button', textContent: 'Remove'});
@@ -203,8 +238,15 @@ async function hardware() {
   box.replaceChildren(...rows);
   $('#ports').replaceChildren(...h.ports.map(p => el('option', {value: p})));
 }
-function showSource() { const v = $('#f-radio').source.value; document.querySelectorAll('[data-source]').forEach(d => d.hidden = d.dataset.source !== v); }
-$('#f-radio').source.onchange = showSource;
+function showSource() {
+  const f = $('#f-radio');
+  if (f.source.value === 'mmdvm') f.mode.value = 'p25';
+  f.mode.disabled = f.source.value === 'mmdvm';
+  document.querySelectorAll('[data-source]').forEach(d => d.hidden = d.dataset.source !== f.source.value);
+  document.querySelectorAll('[data-mode]').forEach(d => d.hidden = !d.dataset.mode.split(' ').includes(f.mode.value));
+  $('#nac-one').hidden = f.nac_any.checked;
+}
+$('#f-radio').source.onchange = $('#f-radio').mode.onchange = $('#f-radio').nac_any.onchange = showSource;
 $('#scan').onclick = guard(async () => { const b = $('#scan'); b.disabled = true; b.textContent = 'Scanning'; try { modems = await api('probe', {}); await hardware(); toast(modems.some(m => m.name) ? 'Found an MMDVM board' : 'Scan finished. No MMDVM board answered.'); } finally { b.disabled = false; b.textContent = 'Scan for hardware'; } });
 
 function onForm(id, fn) {
@@ -221,7 +263,7 @@ function drawPublic(d) {
 $('#addpass').onclick = guard(async () => { $('#enroll-link').value = (await api('passkeys/link', {})).link; $('#enroll').hidden = false; $('#enroll-link').select(); });
 $('#copylink').onclick = guard(async () => { await navigator.clipboard.writeText($('#enroll-link').value); toast('Link copied'); });
 $('#tunnel-off').onclick = guard(async () => { if (!confirm('Turn off public access?')) return; await api('tunnel', {on: false}); watchTask(); toast('Turning off'); });
-const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); drawChannel(); toast(msg); };
+const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); showSource(); drawChannel(); toast(msg); };
 onForm('#f-radio', f => saveSettings(f, 'Saved'));
 onForm('#f-store', f => saveSettings(f, 'Limits saved'));
 onForm('#f-key', async f => { const r = await api('keys/add', read(f)); f.reset(); f.key.type = 'password'; await init(); toast(`Key ${r.kid} saved`); });
@@ -233,7 +275,7 @@ $('#showkey').onchange = e => $('#f-key').key.type = e.target.checked ? 'text' :
 $('#logout').onclick = guard(async () => { await api('logout', {}); location.reload(); });
 $('#restart').onclick = guard(async () => { await api('restart', {}); toast('Decoder restarting'); });
 $('#showlog').onclick = guard(async () => { const p = $('#log'); p.textContent = (await api('log')).lines.join('\n') || 'The log is empty.'; p.hidden = false; p.scrollTop = p.scrollHeight; });
-$('#filters').oninput = () => { expanded = false; $('#export').href = 'api/calls.csv?' + query(); later(); };
+$('#filters').oninput = () => { shown = 0; $('#export').href = 'api/calls.csv?' + query(); later(); };
 $('#filters').onsubmit = e => e.preventDefault();
 $('#more').onclick = guard(() => loadCalls(true));
 $('#listen').onclick = guard(async () => listen());
