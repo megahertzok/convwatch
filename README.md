@@ -30,6 +30,7 @@ check the details before you order.
 |---|---|---|
 | Raspberry Pi 5 kit | The computer. Pick a version that includes the 27 W power supply, or buy one with it | [iRasptek Raspberry Pi 5 kit with active cooler](https://www.amazon.com/dp/B0D4TH2BS1) |
 | USB radio receiver | Hears the radio traffic. One covers about 1.9 MHz at a time, so buy a second for channels farther apart | [RTL-SDR Blog dongle](https://www.amazon.com/dp/B0H2X7CGQQ) |
+| Powered USB hub | Only for two or more dongles. They are too wide to sit side by side in a Pi's USB ports | [Sabrent HB-UMP3 powered USB hub](https://www.amazon.com/dp/B00TPMEOYM) |
 | Antenna | Tri-band: VHF, UHF and 700/800 MHz. Check that it covers your frequency | [Tram pre-tuned tri-band NMO antenna](https://www.amazon.com/dp/B0FBT62GYG) |
 | Antenna mount | Magnetic base for the antenna, with about 16 feet of cable ending in a PL-259 plug | [HYS TC-MB90 NMO magnetic mount](https://www.amazon.com/dp/B077HWTJTL) |
 | Adapter | Joins the mount's PL-259 plug to the dongle | [CNARIO SMA to UHF adapter](https://www.amazon.com/dp/B0DXCYMT2S) |
@@ -47,6 +48,9 @@ Good to know:
 - A short adapter *cable* is easier on the dongle than a solid adapter, because a heavy coax cable pulls on the USB port.
 - RTL-SDR Blog V3, V4 and V4L dongles are all supported. ConvWatch builds its own driver, new enough for the V4L.
 - A Raspberry Pi 4 works too. That is what mine runs on.
+- With two or more dongles, use a hub that has its own power supply. An extension cable did not work for me: the Pi never
+  saw the second dongle.
+- Each dongle needs an antenna. Two dongles means a second antenna, mount and adapter, or a splitter made for receiving.
 - Two dongles usually ship with the same serial number. Run `sudo convwatch dongles` for how to tell them apart.
 
 ## Install
