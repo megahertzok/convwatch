@@ -2,6 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, System.
 
+## 1.9 (2026-12-28)
+
+- Changed: the public address can do everything the local page can: users, roles, encryption keys, alerts, receivers, updates and remote access itself. Only signing in with a password stays local.
+- Changed: turning off remote access or changing its address warns you first when you are using it at that moment.
+
 ## 1.8 (2026-12-28)
 
 - New: updates and installs download the decoder, compiled by GitHub, instead of compiling it for half an hour. Your computer still compiles it if the download fails or does not match its checksum.

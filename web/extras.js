@@ -117,7 +117,7 @@ function drawAlerts(d) {
   $('#alert-list').replaceChildren(...d.alerts.map(p => {
     const mail = p.kind === 'm365' || p.kind === 'google', st = p.status, chans = p.chans ? p.chans.map(chanName).join(', ') || 'no channels' : '';
     const need = mail && !p.signed_in, now = need ? 'Not signed in yet' : st.error ? 'Last try failed: ' + st.error : st.ok ? 'Last sent ' + when(st.ok) : mail ? 'Sends as ' + p.account : '';
-    const btns = d.public ? [] : [...(mail ? [button(p.signed_in ? 'Sign in again' : 'Sign in', () => mailSignIn(p))] : []), ...(need ? [] : [button('Test', async () => { try { await api('alerts/test', {id: p.id}); toast('Sent. Check that it arrived.'); } finally { await init(); } })]), button('Edit', () => editAlert(p))];
+    const btns = [...(mail ? [button(p.signed_in ? 'Sign in again' : 'Sign in', () => mailSignIn(p))] : []), ...(need ? [] : [button('Test', async () => { try { await api('alerts/test', {id: p.id}); toast('Sent. Check that it arrived.'); } finally { await init(); } })]), button('Edit', () => editAlert(p))];
     return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : ''), p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
   }));
   $('#alert-none').hidden = d.alerts.length > 0; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }

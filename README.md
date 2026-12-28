@@ -138,7 +138,7 @@ a restart. Give each one its own number and write it on the outside.
 You need the dongles, a powered USB hub, and a label maker or a marker.
 
 **The easy way:** open **Settings > Receivers** and select **Label my dongles**. It tells you when to plug in and unplug each
-one, writes the number, and asks which dongle hears which channels. This works only on your own network. Monitoring pauses
+one, writes the number, and asks which dongle hears which channels. Monitoring pauses
 while you do it and starts again by itself if you close the page.
 
 **On the command line:**
@@ -324,10 +324,21 @@ You need a domain that uses Cloudflare. No router ports are opened.
 For someone else, open **Users and roles** and make them a passkey link, or an **access code**: six digits that work once.
 They type it at the public address and can then save a passkey of their own.
 
-The public address never accepts a password. Access codes expire, work once, are refused for administrators, and are all
-thrown away if somebody guesses wrong too often. Keys, users, passwords and system tasks can only be changed from your own
-network. Passkeys belong to the address, so a new address needs new passkeys. Cloudflare decrypts the traffic it carries, so
-it is technically able to see and hear whatever you open through the tunnel.
+Once a passkey works, you never need the local page again. The public address does everything the local one does, including
+users, encryption keys, receivers and updates. What each person can do still depends on their role.
+
+The one difference is signing in. The public address never accepts a password, only passkeys and access codes. Access codes
+expire, work once, are refused for administrators, and are all thrown away if somebody guesses wrong too often. Passkeys
+belong to the address, so a new address needs new passkeys.
+
+Two things to know before you manage it from far away:
+
+- **An administrator's unlocked phone is full control.** A passkey sign-in lasts 30 days on that device. If one is lost, sign in
+  somewhere else and remove its passkey, which signs it out at once.
+- **Cloudflare decrypts the traffic it carries.** It could technically see and hear whatever you open through the tunnel, and
+  read an encryption key while you type it in. Saved keys are never sent back out. If that bothers you, add keys on your own network.
+
+If you ever lock yourself out, run `sudo convwatch passkey` on the server, or sign in with your password on your own network.
 
 ## Updates
 

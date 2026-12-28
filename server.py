@@ -382,8 +382,6 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dongles/finish": ("admin", "dongles_finish"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
             "/api/users": ("admin", "user_save"), "/api/users/remove": ("admin", "user_remove"), "/api/users/signout": ("admin", "user_signout"),
             "/api/roles": ("admin", "role_save"), "/api/roles/remove": ("admin", "role_remove")}
-    LOCAL_ONLY = {"/api/alerts", "/api/alerts/remove", "/api/alerts/signin", "/api/alerts/finish", "/api/alerts/telegram", "/api/dongles", "/api/dongles/serial", "/api/dongles/finish", "/api/keys/import", "/api/keys/add", "/api/keys/remove", "/api/admin", "/api/password", "/api/probe", "/api/passkeys/link", "/api/tunnel",
-                  "/api/users", "/api/users/remove", "/api/roles", "/api/roles/remove"}
 
     def allowed(self, need):
         if need is None or (self.role.get("admin") if need == "admin" else users.may(self.role, need)):
@@ -449,8 +447,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": "Not found."}, code=404)
             if not self.allowed(need):
                 return
-            if self.server.public and self.path in self.LOCAL_ONLY:
-                raise Bad("For safety, this only works on the server's own network.")
             getattr(self, name)(body)
         except (Bad, passkeys.Refused) as e:
             self.reply({"error": str(e)}, code=400)
@@ -470,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
         d = {"settings": shown_settings(self.role), "keys": shown_keys(self.role), "look": look(), "names": shown_names(self.role),
              "state": shown_state(self.role), "public": self.server.public,
              "me": {"id": me["id"], "name": me["name"], "role": self.role["name"], "admin": boss, "perms": self.role["perms"],
-                    "limited": users.limited(self.role), "code": sessions[token_hash(self.token())]["proof"] == "code:"},
+                    "limited": users.limited(self.role), "password": bool(me["hash"]), "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
         if boss:
             d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
@@ -845,8 +841,6 @@ class Handler(BaseHTTPRequestHandler):
     def passkey_remove(self, b):
         p = next((p for p in pk.all() if p["id"] == b.get("id")), None)
         if p and (self.role.get("admin") or p.get("user") == self.user["id"]):
-            if self.server.public and p.get("user") != self.user["id"]:
-                raise Bad("For safety, this only works on the server's own network.")
             pk.remove(p["id"])
         self.reply({"ok": True})
 
@@ -856,13 +850,17 @@ class Handler(BaseHTTPRequestHandler):
             save_sessions()
         self.reply({"ok": True})
 
+    def stay(self, u):
+        """A new password ends every password session, so give this one a fresh start. Passkey sessions carry on as they are."""
+        return [] if self.server.public else [new_session(u, "pw:" + u["stamp"], False)]
+
     def password(self, b):
         people.guard("password " + self.user["id"])
         if not self.user["hash"] or not users.password_ok(str(b.get("current", "")), self.user["hash"]):
             people.miss("password " + self.user["id"])
             raise Bad("Current password is wrong.")
         u = people.set_password(self.user["id"], b.get("new", ""))
-        self.reply({"ok": True}, headers=[new_session(u, "pw:" + u["stamp"], False)])  # their other sessions just ended
+        self.reply({"ok": True}, headers=self.stay(u))
 
     # ---- people
     def user_save(self, b):
@@ -870,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
         if u["off"]:
             codes.cancel(u["id"])
         mine = u["id"] == self.user["id"] and b.get("password")
-        self.reply({"id": u["id"]}, headers=[new_session(u, "pw:" + u["stamp"], False)] if mine else [])
+        self.reply({"id": u["id"]}, headers=self.stay(u) if mine else [])
 
     def user_remove(self, b):
         uid = str(b.get("id"))
@@ -975,8 +973,6 @@ class Handler(BaseHTTPRequestHandler):
         self.commit(settings["channels"], [r for r in settings["receivers"] if r["id"] != b.get("id")], True)
 
     def save_settings(self, b):
-        if self.server.public:
-            b = {k: v for k, v in b.items() if k not in ("public_host", "auto_update")}
         with lock:
             store_settings(clean_settings(b))
         radio.apply()

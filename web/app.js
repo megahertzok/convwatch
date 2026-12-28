@@ -410,7 +410,6 @@ async function init() {
   const d = await api('init');
   S = d.settings; me = d.me; names = d.names; keys = d.keys; state = d.state;
   $('#login').hidden = $('#passkey').hidden = true; $('#app').hidden = false;
-  document.querySelectorAll('[data-local]').forEach(e => e.hidden = d.public); document.querySelectorAll('[data-remote-note]').forEach(e => e.hidden = !d.public);
   document.querySelectorAll('.addname').forEach(e => e.hidden = !may('names')); $('#listen').hidden = !may('live'); $('#export').hidden = !may('export'); document.querySelectorAll('[data-need]').forEach(e => e.hidden = !may(e.dataset.need));
   if (!init.done) $('#offer').hidden = !me.code;
   fillChannels(); setLook(d.look); drawChannels(); drawSettings(d);

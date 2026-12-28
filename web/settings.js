@@ -14,7 +14,7 @@ function openSettings(want) {
 const showing = () => cats.find(s => !s.hidden)?.dataset.cat;
 async function refreshSettings() {
   const c = showing();
-  if (c === 'storage') await loadStats(); else if (c === 'receivers' && !last.public) await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') await drawNotes(); else if (c === 'watch') { await drawWatch(); drawSpeech((await api('init')).speech); }
+  if (c === 'storage') await loadStats(); else if (c === 'receivers') await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'system') await drawNotes(); else if (c === 'watch') { await drawWatch(); drawSpeech((await api('init')).speech); }
 }
 function fill(form, s) { for (const i of form.elements) if (i.name in s && i.type !== 'radio') i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
 function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }
@@ -189,7 +189,6 @@ async function drawKeys() {
   $('#keywrap').hidden = !keys.length; $('#keys-empty').hidden = !!keys.length;
   const cell = (l, v) => { const t = el('td', {textContent: v}); t.dataset.l = l; return t; };
   $('#keys').replaceChildren(...keys.map(k => {
-    if (last.public) return el('tr', {}, el('td', {textContent: k.label || 'No name'}), cell('Hex', k.kid), cell('Decimal', parseInt(k.kid, 16)), cell('Type', TYPES[k.type][0]), cell('Calls', k.calls), cell('Last', k.last ? when(k.last) : 'Never'), el('td'));
     const edit = el('button', {type: 'button', textContent: 'Edit'}), rm = el('button', {type: 'button', textContent: 'Remove'});
     edit.onclick = () => keyDialog(k);
     rm.onclick = guard(async () => { if (!confirm(`Remove ${k.label || 'key ' + k.kid}? Calls using it will be muted until you enter it again.`)) return; await api('keys/remove', {kid: k.kid}); await init(); toast('Key removed'); });
@@ -244,7 +243,6 @@ $('#keys-file').onchange = guard(async e => {
 $('#key-cancel').onclick = () => $('#key-dialog').close();
 $('#key-dialog').addEventListener('close', () => $('#key-dialog form').reset());
 async function drawMissing() {
-  if (last.public) return;
   const calls = await api('calls?type=nokey'), seen = new Map();
   for (const c of calls) if (c.kid && !keys.some(k => parseInt(k.kid, 16) === c.kid)) seen.set(c.kid, c.alg);
   $('#missing').replaceChildren(...(seen.size ? [el('p', {textContent: 'Heard on the air without a key:'}), el('div', {className: 'row'}, ...[...seen].map(([kid, a]) => {
@@ -286,14 +284,14 @@ function drawPeople(d) {
   $('#userlist').replaceChildren(...d.users.map(u => {
     const code = d.codes.find(c => c.user === u.id), n = d.passkeys.filter(p => p.user === u.id).length, btn = [];
     if (!u.off && !role(u.role)?.admin && S.public_host) btn.push(code ? button('Cancel code', async () => { await api('codes/cancel', {user: u.id}); await init(); }) : button('Access code', () => makeCode(u)));
-    if (!u.off && S.public_host && !d.public) btn.push(button('Passkey link', async () => handOut(`${u.name}: open this link on the device to add, within 15 minutes. It works once.`, (await api('passkeys/link', {user: u.id})).link)));
-    if (!d.public) btn.push(button('Edit', () => editUser(u)));
+    if (!u.off && S.public_host) btn.push(button('Passkey link', async () => handOut(`${u.name}: open this link on the device to add, within 15 minutes. It works once.`, (await api('passkeys/link', {user: u.id})).link)));
+    btn.push(button('Edit', () => editUser(u)));
     return item(u.name + (u.id === me.id ? ' (you)' : ''), [[u.off ? 'Turned off' : role(u.role)?.name || 'No role', n ? `${n} passkey${n > 1 ? 's' : ''}` : '', u.password ? '' : 'no password'].filter(Boolean).join(', '), (u.seen ? `Last signed in ${when(u.seen)} ${HOW[u.how] || ''}` : 'Never signed in') + (code ? `. Code waiting until ${when(code.exp)}` : '')], u.off ? 'off' : '', ...btn);
   }));
   $('#rolelist').replaceChildren(...d.roles.map(r => {
     const lim = (v, one, many) => v == null ? '' : v.length ? `${v.length} ${v.length > 1 ? many : one}` : `no ${many}`;
     const text = r.fixed ? 'Everything, including keys, users and settings' : [r.perms.map(p => d.perms[p].toLowerCase()).join(', ') || 'nothing yet', ['channels', 'tgs', 'keys'].some(k => r[k] != null) ? 'Limited to ' + [lim(r.channels, 'channel', 'channels'), lim(r.tgs, 'talkgroup', 'talkgroups'), lim(r.keys, 'key', 'keys')].filter(Boolean).join(', ') : ''].filter(Boolean);
-    return item(r.name, text, '', ...(r.fixed || d.public ? [] : [button('Edit', () => editRole(r))]));
+    return item(r.name, text, '', ...(r.fixed ? [] : [button('Edit', () => editRole(r))]));
   }));
 }
 function editUser(u) {
@@ -371,7 +369,10 @@ $('#logo-file').onchange = async e => {
 };
 $('#logo-remove').onclick = guard(async () => { setLook((await api('logo', {})).look); toast('Logo removed'); });
 onForm('#f-pass', async f => { await api('password', read(f)); f.reset(); toast('Password changed'); });
-onForm('#f-public', async f => { await api('tunnel', {on: true, ...read(f)}); f.token.value = ''; await init(); watchTask(); toast('Turning on. Progress is under System.'); });
+onForm('#f-public', async f => {
+  const to = f.public_host.value.trim().toLowerCase().replace(/^https?:\/\/|\/.*$/g, ''), moved = S.public_host && to !== S.public_host;
+  if (moved && !confirm(`Change the address to ${to}? Every passkey stops working, because passkeys belong to the old address.${last.public ? ' You are signed in through it now, so this page stops too. To get back in you need the server\'s own network.' : ''}`)) return;
+  await api('tunnel', {on: true, ...read(f)}); f.token.value = ''; await init(); watchTask(); toast('Turning on. Progress is under System.'); });
 onForm('#f-update', () => task('update'));
 $('#check').onclick = guard(() => task('check'));
 async function drawNotes() {
@@ -385,14 +386,14 @@ $('#f-update').auto_update.onchange = guard(async e => { S = await api('settings
 $('#showkey').onchange = e => $('#key-dialog form').elements.key.type = e.target.checked ? 'text' : 'password';
 for (const b of document.querySelectorAll('.signout')) b.onclick = guard(async () => { await api('logout', {}); location.reload(); });
 $('#restart').onclick = guard(async () => { await api('restart', {}); toast('Decoders restarting'); });
-$('#tunnel-off').onclick = guard(async () => { if (!confirm('Turn off remote access?')) return; await api('tunnel', {on: false}); watchTask(); toast('Turning off'); });
+$('#tunnel-off').onclick = guard(async () => { if (!confirm(last.public ? 'Turn off remote access? You are using it right now, so this page stops working. It can only be turned on again from the server\'s own network.' : 'Turn off remote access?')) return; await api('tunnel', {on: false}); watchTask(); toast('Turning off'); });
 $('#addpass').onclick = guard(async () => {
   if (last.public) { try { await createPasskey((await api('passkeys/self', {})).token, ''); } catch (e) { throw new Error(pkError(e)); } await init(); return toast('Passkey saved on this device'); }
   $('#enroll-link').value = (await api('passkeys/link', {user: me.id})).link; $('#enroll').hidden = false; $('#enroll-link').select();
 });
 $('#copylink').onclick = guard(async () => { await navigator.clipboard.writeText($('#enroll-link').value); toast('Link copied'); });
 function drawAccount(d) {
-  $('#me-name').textContent = me.name; $('#me-role').textContent = 'Role: ' + me.role;
+  $('#f-pass').hidden = !me.password; $('#f-pass h2').textContent = d.public ? 'Password for the local network' : 'Password'; $('#me-name').textContent = me.name; $('#me-role').textContent = 'Role: ' + me.role;
   const mine = d.passkeys.filter(p => p.user === me.id);
   $('#passkeys').replaceChildren(...mine.map(p => el('li', {}, el('span', {textContent: `${p.name}, ` + (p.used ? 'last used ' + when(p.used) : 'not used yet')}), button('Remove', async () => { if (!confirm(`Remove "${p.name}"? That device is signed out at once.`)) return; await api('passkeys/remove', {id: p.id}); await init(); }))));
   const can = d.public || me.admin && S.public_host; $('#addpass').hidden = !can;

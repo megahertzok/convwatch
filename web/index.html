@@ -128,25 +128,24 @@
       <section data-cat="receivers" data-title="Receivers" data-icon="usb" data-admin hidden>
         <div class="card"><div class="head"><h2>Receivers</h2><button type="button" class="primary" id="addrecv">Add receiver</button></div>
           <div id="recvlist" class="items"></div><p class="hint">Each RTL-SDR hears about 1.9 MHz of spectrum at a time. A second dongle is the way to hear channels that are farther apart without missing anything.</p></div>
-        <div class="card" data-local><div class="head"><h2>Using more than one dongle?</h2><button type="button" class="primary" id="label">Label my dongles</button></div>
+        <div class="card"><div class="head"><h2>Using more than one dongle?</h2><button type="button" class="primary" id="label">Label my dongles</button></div>
           <p>New dongles usually all have the same serial number, 00000001, so nothing can tell them apart and they can swap places after a restart. The labeling guide gives each one its own. It takes about two minutes, and monitoring pauses while you do it.</p>
           <ul class="tips"><li>You need the dongles, a way to plug them in one at a time, and a label maker or a marker.</li><li>Two dongles rarely fit side by side in a Raspberry Pi. Use a USB hub with its own power supply.</li><li>Each dongle needs its own antenna, or a splitter made for receiving.</li></ul></div>
-        <div class="card" data-local><div class="head"><h2>Hardware found</h2><button type="button" id="scan">Scan for hardware</button></div>
+        <div class="card"><div class="head"><h2>Hardware found</h2><button type="button" id="scan">Scan for hardware</button></div>
           <div id="found" class="found" aria-live="polite"></div><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
       </section>
       <section data-cat="keys" data-title="Encryption keys" data-icon="key" data-admin hidden>
-        <div class="card" id="keybox"><div class="head"><h2>Encryption keys</h2><div class="row" data-local><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" id="keys-file" accept=".csv,.txt,text/csv"></label><button type="button" class="primary" id="addkey">Add key</button></div></div>
+        <div class="card" id="keybox"><div class="head"><h2>Encryption keys</h2><div class="row"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" id="keys-file" accept=".csv,.txt,text/csv"></label><button type="button" class="primary" id="addkey">Add key</button></div></div>
           <div class="keytable" id="keywrap"><table><thead><tr><th>Name</th><th>Key ID (hex)</th><th>Decimal</th><th>Type</th><th>Calls</th><th>Last heard</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
           <p class="hint" id="keys-empty">No keys loaded. Encrypted calls are logged but muted.</p>
           <div id="missing"></div>
           <p class="hint">A saved key is never shown again. Keys are stored unencrypted on the server. DMR basic privacy uses a key number, which you set on the channel itself.</p>
-          <p class="hint" data-local>Have a lot of keys? <a href="convwatch-keys-sample.csv" download>Download the sample CSV</a>, fill it out, and import it.</p></div>
+          <p class="hint">Have a lot of keys? <a href="convwatch-keys-sample.csv" download>Download the sample CSV</a>, fill it out, and import it.</p></div>
       </section>
       <section data-cat="people" data-title="Users and roles" data-icon="users" data-admin hidden>
-        <div class="card"><div class="head"><h2>Users</h2><button type="button" class="primary" id="adduser" data-local>Add user</button></div><div id="userlist" class="items"></div>
-          <div id="handout" hidden><label><span></span><input readonly></label><button type="button">Copy</button></div>
-          <p class="hint" data-remote-note>Users and roles can only be changed on the server's own network. Access codes work from anywhere.</p></div>
-        <div class="card"><div class="head"><h2>Roles</h2><button type="button" id="addrole" data-local>Add role</button></div><div id="rolelist" class="items"></div>
+        <div class="card"><div class="head"><h2>Users</h2><button type="button" class="primary" id="adduser">Add user</button></div><div id="userlist" class="items"></div>
+          <div id="handout" hidden><label><span></span><input readonly></label><button type="button">Copy</button></div></div>
+        <div class="card"><div class="head"><h2>Roles</h2><button type="button" id="addrole">Add role</button></div><div id="rolelist" class="items"></div>
           <p class="hint">A role decides what its people can hear and change. Changes count at once, even for someone already signed in.</p></div>
       </section>
       <section data-cat="watch" data-title="Watch and transcripts" data-icon="eye" data-admin hidden>
@@ -163,9 +162,9 @@
           <p class="err" role="alert"></p><button class="primary">Save</button></form>
       </section>
       <section data-cat="alerts" data-title="Alerts" data-icon="bell" data-admin hidden>
-        <div class="card"><div class="head"><h2>Alerts</h2><button type="button" class="primary" id="addalert" data-local>Add a destination</button></div>
+        <div class="card"><div class="head"><h2>Alerts</h2><button type="button" class="primary" id="addalert">Add a destination</button></div>
           <p class="hint">Messages carry text such as the radio, talkgroup and time. Audio and keys are never sent. If this computer loses power or internet, no alert can go out, so do not count on this for safety.</p>
-          <div id="alert-list" class="items"></div><p id="alert-none" class="empty">Nothing is sent anywhere yet.</p><p class="hint" data-remote-note>Destinations can only be changed on the server's own network.</p></div>
+          <div id="alert-list" class="items"></div><p id="alert-none" class="empty">Nothing is sent anywhere yet.</p></div>
         <form id="f-report" class="card"><h2>Weekly summary</h2><div class="grid"><label>Day <select name="report_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
           <label>Hour (0 to 23) <input name="report_hour" type="number" min="0" max="23"></label></div><p class="hint">It covers the seven days before and goes to every destination with Weekly summary ticked. The full version is always under Reports.</p>
           <p class="err" role="alert"></p><button class="primary">Save</button></form>
@@ -179,7 +178,7 @@
           <p class="err" role="alert"></p><button class="primary">Save storage limits</button></form>
       </section>
       <section data-cat="remote" data-title="Remote access" data-icon="globe" data-admin hidden>
-        <form id="f-public" class="card" data-local><h2>Remote access (optional)</h2>
+        <form id="f-public" class="card"><h2>Remote access (optional)</h2>
         <p id="pub-state"></p>
         <details><summary>Want to reach ConvWatch away from home? Set up a Cloudflare tunnel</summary>
         <ol><li>You need a domain on Cloudflare. In its dashboard, open Networking, then Tunnels, and create a tunnel.</li>
@@ -188,10 +187,9 @@
         <li>Under My account, add a passkey and open its link on the device you want to sign in with. For other people, use Users and roles.</li></ol></details>
         <div class="grid"><label>Public address <input name="public_host" placeholder="p25.example.com" autocomplete="off" autocapitalize="none"></label>
         <label>Tunnel token or install command <input name="token" type="password" autocomplete="off"></label></div>
-        <p class="hint">The public address accepts passkeys and one-time codes only, never a password. Keys, users and system tasks can only be changed on your own network. Cloudflare decrypts traffic in transit, so it could technically hear audio you play this way.</p>
+        <p class="hint">The public address accepts passkeys and one-time codes only, never a password. Everything else works there just like on your own network. Cloudflare decrypts traffic in transit, so it could technically see what you do there, including audio you play and encryption keys you type in.</p>
         <p class="err" role="alert"></p>
         <div class="row"><button class="primary">Turn on tunnel</button><button type="button" id="tunnel-off">Turn off</button></div></form>
-        <p class="card" data-remote-note>Remote access can only be changed on the server's own network.</p>
       </section>
       <section data-cat="look" data-title="Appearance" data-icon="paint" data-admin hidden><form id="f-look" class="card"><h2>Appearance</h2>
         <label>Department or site name <input name="department" maxlength="60" placeholder="ConvWatch"></label>
@@ -204,7 +202,7 @@
       </section>
       <section data-cat="system" data-title="System" data-icon="gear" data-admin hidden>
         <div class="card" id="task" hidden><h2 id="task-title"></h2><div id="task-bar" class="big-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div><p id="task-text"></p><ol id="task-steps"></ol><details id="task-details"><summary>Show what it is doing</summary><pre id="task-log" tabindex="0"></pre></details></div>
-        <form id="f-update" class="card" data-local><h2>Updates</h2><p id="ver"></p>
+        <form id="f-update" class="card"><h2>Updates</h2><p id="ver"></p>
           <label class="check"><input name="auto_update" type="checkbox"> Update from GitHub every night</label>
           <p class="hint">Each update first saves a copy of your settings and call log. If an update goes wrong, run <code>sudo convwatch rollback</code> on the server.</p>
           <p id="avail"></p><p class="err" role="alert"></p><div class="row"><button type="button" id="check">Check for updates</button><button class="primary">Update now</button></div></form>
@@ -223,7 +221,7 @@
       </section>
       <section data-cat="account" data-title="My account" data-icon="user" hidden>
         <div class="card"><h2 id="me-name"></h2><p id="me-role" class="hint"></p><button type="button" class="signout">Sign out</button></div>
-        <form id="f-pass" class="card" data-local><h2>Password</h2>
+        <form id="f-pass" class="card"><h2>Password</h2>
           <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
           <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>
           <p class="err" role="alert"></p><button>Change password</button></form>
