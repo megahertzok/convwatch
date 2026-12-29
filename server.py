@@ -5,13 +5,13 @@ Two listeners: HTTPS on the local network (username and password), and plain HTT
 (passkeys and one-time codes only, with no access to keys, users or system tasks). Keys, settings, recordings and the call
 log live in the data directory, never in the source tree. See radio.py for receiving, users.py for who may do what.
 """
-import base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, ssl, sys, tempfile, threading, time, wave
+import base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, socket, ssl, sys, tempfile, threading, time, wave
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, core, hardware, health, incidents, mmdvm, mqtt, passkeys, radio, recaps, reports, signaling, transcribe, users
+import alerts, audit, backup, core, hardware, health, incidents, mmdvm, mqtt, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -384,6 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
             "/api/incidents/drop": ("incidents", "incident_drop"), "/api/incidents/remove": ("incidents", "incident_remove"),
             "/api/transcribe/retry": ("admin", "transcribe_retry"), "/api/transcribe/skip": ("admin", "transcribe_skip"),
+            "/api/helper/pair": ("admin", "helper_pair"), "/api/helper/set": ("admin", "helper_set"), "/api/helper/forget": ("admin", "helper_forget"),
             "/api/mqtt": ("admin", "mqtt_save"), "/api/roast": ("recaps", "roast"), "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
             "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
             "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
@@ -448,6 +449,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.reply({"error": "Bad request."}, code=400)
         try:
+            if self.path in ("/api/helper/job", "/api/helper/done"):
+                return self.helper_call(body)
             if self.server.public and self.path.startswith("/api/passkey/"):
                 return self.passkey(self.path[13:], body)
             if self.path == "/api/code" and self.server.public:
@@ -484,6 +487,44 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError, TimeoutError):
             self.close_connection = True
 
+    # ---- the helper that makes transcripts on another computer
+    def helper_call(self, b):
+        """Signed with the helper's own secret, not a session. Never through the public address."""
+        if self.server.public or not offload.check(self.headers.get("Authorization")):
+            return self.reply({"error": "Not found." if self.server.public else "This pairing code no longer works."}, code=404 if self.server.public else 403)
+        offload.heard(b.get("name"))
+        if self.path.endswith("done"):
+            transcribe.done(b)
+            return self.reply({"ok": True})
+        transcribe.hand_over()
+        self.reply({"job": transcribe.job()})
+
+    def helper_pair(self, _):
+        token = offload.pair()
+        with open(CERT, encoding="ascii") as f:
+            cert = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", f.read(), re.S)[0]
+        hosts = [] if self.server.public else [self.headers.get("Host", "").rsplit(":", 1)[0]]
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 9))  # nothing is sent, this only picks the address this computer uses
+                hosts.append(s.getsockname()[0])
+        except OSError:
+            pass
+        hosts.append(socket.gethostname().split(".")[0] + ".local")
+        urls = list(dict.fromkeys(f"https://{h}:{PORT}" for h in hosts if re.fullmatch(r"[\w.-]+", h) and h not in ("localhost", "127.0.0.1")))
+        code = {"u": urls or [f"https://127.0.0.1:{PORT}"], "f": hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest(), "t": token}
+        self.reply({"code": "cw1." + base64.urlsafe_b64encode(json.dumps(code).encode()).decode()})
+
+    def helper_set(self, b):
+        offload.set_fallback(b.get("fallback"))
+        transcribe.again()
+        self.reply(offload.shown())
+
+    def helper_forget(self, _):
+        offload.forget()
+        transcribe.again()
+        self.reply(offload.shown())
+
     # ---- reading
     def health(self):
         cs = [{"name": c["name"], **{k: (radio.status.get(c["id"]) or {}).get(k) for k in ("decoder", "message")}}
@@ -504,7 +545,7 @@ class Handler(BaseHTTPRequestHandler):
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), claude=recaps.shown(), mqtt=mqtt.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), claude=recaps.shown(), mqtt=mqtt.shown(), helper=offload.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):

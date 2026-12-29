@@ -269,7 +269,7 @@ Off until you turn them on under Settings, Watch and transcripts, for a whole ch
 show in the call list, can be searched, and light up as the recording plays, with a ball hopping along. Select a word to
 jump to it. Words the computer was unsure about have a dotted line.
 
-They are made on your own computer by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Audio never leaves it. The
+They are made on your own computer by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Audio stays on your own computers. The
 first time, it downloads the program and a speech model (32 to 190 MB). An interrupted download picks up where it stopped. Radio audio is hard to understand, so expect
 mistakes, and never rely on a transcript for anything that matters. English only. Radio decoding always comes first, so on a
 Pi the transcripts can lag behind when it is busy. The transcript of an encrypted call is stored in plain text, like its recording.
@@ -280,6 +280,37 @@ itself is never changed.
 
 **Transcripts right now**, on the same settings page, shows the download, what is being written, what waits, how far behind it is
 and when it should catch up. The Playback page has a short version. Newest calls go first.
+
+### Transcribe on another computer (optional)
+
+Transcripts work a small Pi hard. A faster computer at home, such as a server or an old desktop, can write them instead. It is
+free. It connects to the Pi, fetches each recording waiting for a transcript and sends back the words. You keep choosing what gets
+transcribed on the Pi, and search, playback and alerts work as before.
+
+1. On the Pi's web page: Settings, Watch and transcripts, **Transcribe on another computer**, **Get a pairing code**.
+2. On the other computer (64-bit Intel, AMD or ARM Linux with systemd, such as Debian, Ubuntu or Fedora):
+
+   ```
+   git clone https://github.com/megahertzok/convwatch
+   sudo convwatch/helper-install.sh
+   ```
+
+3. Paste the pairing code when it asks.
+
+It downloads the speech engine and the **small** model the first time. To use a lighter one, edit
+`/etc/convwatch-helper/settings` and restart with `sudo systemctl restart convwatch-helper`. Watch it with
+`journalctl -u convwatch-helper -f`. To update it, run `git pull` in that folder and then the installer again. Remove it with
+`sudo convwatch/helper-install.sh uninstall`.
+
+If it is switched off, the Pi writes the transcripts itself after about a minute and a half. Untick that box to have recordings
+wait for it instead.
+
+- **Both computers must be on the same network** (or a VPN between them). It does not work through the Cloudflare address.
+- **The pairing code is a password.** It lets that computer fetch recordings waiting for a transcript. **Disconnect** or a new
+  code shuts the old one out.
+- **Audio goes to that computer** over an encrypted connection, and it checks that it is talking to your Pi. Use a computer you
+  trust. It does not keep the recordings.
+- If you replace the Pi's certificate or its address changes, make a new code and run `sudo convwatch/helper-install.sh pair`.
 
 ## Claude recaps (optional)
 
@@ -477,7 +508,8 @@ sensible choices and there is no malice here, but review it yourself before you 
 **Your audio stays yours.** Nothing here copies, uploads or shares your audio, keys, logs or locations with any public
 service, archive or feed. There is no telemetry and no account. ConvWatch contacts the internet only to install and update
 itself, to load map images in your browser, and for things you choose to turn on: alerts (text only), the one-time speech
-model download, Claude recaps (transcripts only, off by default), and the Cloudflare tunnel. We are not the
+model download, Claude recaps (transcripts only, off by default), and the Cloudflare tunnel. If you set up a computer of
+your own to write transcripts, audio goes to it over your own network. We are not the
 government. We like small government and personal privacy, and this is built that way.
 
 **Not affiliated with anyone.** ConvWatch is not connected to, endorsed by or a copy of GenWatch, Genesis or Motorola

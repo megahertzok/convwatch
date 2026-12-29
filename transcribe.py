@@ -3,9 +3,9 @@
 The speech engine (whisper.cpp) and its model are downloaded once, when someone first turns this on, and checked against
 speech.json. Calls wait in the "texts" table and are done newest first, at low priority, so radio decoding always wins.
 """
-import array, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
+import array, base64, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
 
-import alerts, recaps, users
+import alerts, offload, recaps, users
 from core import DATA, P, Bad, live, log, names, plain_audio, q, read_json, rec_path, settings, write_private
 
 HOME = os.environ.get("CONVWATCH_SPEECH", P("speech"))
@@ -18,6 +18,9 @@ recent = collections.deque(maxlen=6)  # what was finished since the program star
 current = {}
 wake = threading.Event()
 retry_at = 0
+THREADS = None  # the helper on another computer may use more
+claimed, failed = {}, collections.Counter()  # calls a helper is working on, and how often one went wrong
+running = []  # the speech engine, while it runs
 
 
 def wanted():
@@ -63,7 +66,7 @@ def status(role):
     cur, last = dict(current), list(recent)
     known = mine([x["id"] for x in last + ([cur] if cur else [])])
     line = q(f"SELECT {cols} FROM calls WHERE id IN (SELECT call_id FROM texts WHERE text IS NULL) AND id!=? AND {see} ORDER BY (SELECT at FROM texts WHERE call_id=calls.id) DESC, id DESC LIMIT 12", cur.get("id", 0), *args)
-    return {**info(), "model": model, "bytes": size.get("bytes"), "installed": os.path.exists(os.path.join(HOME, size.get("name", "-"))),
+    return {**info(), "helper": offload.shown(), "model": model, "bytes": size.get("bytes"), "installed": os.path.exists(os.path.join(HOME, size.get("name", "-"))),
             "retry": max(0, round(retry_at - now)) if state["step"] == "error" else 0, "audio": round(w["ms"] / 1000), "oldest": w["oldest"], "left": left and round(left), "load": load and round(load, 2),
             "hour": done["hour"], "day": done["n"], "now": {**known[cur["id"]], "for": round(now - cur["began"])} if cur.get("id") in known else None,
             "queue": line, "recent": [{**x, **known[x["id"]]} for x in reversed(last) if x["id"] in known]}
@@ -207,7 +210,8 @@ def hint(r):
     chan = next((c["name"] for c in settings["channels"] if c["id"] == r["chan"]), "")
     heard = q("SELECT src,MAX(id) AS i FROM calls WHERE chan=? AND src>0 AND proto!='Analog' GROUP BY src ORDER BY i DESC LIMIT 25", r["chan"])
     words = [settings["speech_words"], chan, "" if r["to_radio"] else n["tg"].get(r["tgt"], ""), n["radio"].get(r["src"], "")] + [n["radio"].get(x["src"], "") for x in heard]
-    return "Two-way radio traffic. " + ", ".join(dict.fromkeys(w for w in words if w))[:600] + "."
+    expect = ", ".join(dict.fromkeys(w for w in words if w))[:600]
+    return "Two-way radio traffic." + (f" {expect}." if expect else "")  # a stray " ." makes the model hear nothing
 
 
 def read_words(d):
@@ -264,6 +268,13 @@ def without_tones(pcm):
     for k in tone:
         x[k * size:(k + 1) * size] = array.array("h", bytes(2 * len(x[k * size:(k + 1) * size])))
     return x.tobytes() if tone else pcm
+
+
+def lead(pcm):
+    """Bytes of dead space at the front, left where paging tones were silenced. The model stumbles over it.
+    A fifth of a second stays, so the first word is not clipped."""
+    start = next((i for i in range(0, len(pcm), 512) if any(pcm[i:i + 512])), 0)
+    return max(0, start - 3200)
 
 
 QUIET = 120  # loudness of 32768, about -49 dB: below this there is nothing to make out
@@ -331,12 +342,109 @@ def listen(program, model, pcm, prompt):
         # The model normally looks at 30 seconds whatever the length. Shorter calls are given less to look at, which saves most of the time.
         context = 0 if ms > 25000 else max(400, ms * 50 // 1000 + 150)
         name = MODELS[settings["speech_model"]]
-        r = subprocess.run(["nice", "-n", "15", program, "-m", model, "-f", d + "/a.wav", "-l", "en", "-t", str(max(1, min(3, (os.cpu_count() or 2) - 1))),
+        p = subprocess.Popen(["nice", "-n", "15", program, "-m", model, "-f", d + "/a.wav", "-l", "en", "-t", str(THREADS or max(1, min(3, (os.cpu_count() or 2) - 1))),
                             "-ac", str(context), "-dtw", name, "-nfa", "-sns", "-ojf", "-of", d + "/out", "-np", "--prompt", prompt],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800)
-        if r.returncode:
-            raise Bad("The speech engine stopped: " + (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[-1][:200])
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        running.append(p)
+        try:
+            if offload.takes_over():  # a helper arrived while this one was getting started
+                p.kill()
+            err = p.communicate(timeout=1800)[1]
+        finally:
+            running.remove(p)
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        if p.returncode:
+            if offload.takes_over():
+                raise Handed()
+            raise Bad("The speech engine stopped: " + (err.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[-1][:200])
         return read_words(json.loads(open(d + "/out.json", "rb").read().decode("utf-8", "replace")))
+
+
+class Handed(Exception):
+    """A helper took over, so this computer stopped part way."""
+
+
+def hand_over():
+    """Stop writing here: the helper does it from the start, much sooner than this computer would finish."""
+    if offload.takes_over():
+        for p in list(running):
+            p.kill()
+
+
+def waiting():
+    """The next recording to do, newest first, leaving out what a helper has in hand."""
+    now = time.time()
+    for k in [k for k, at in claimed.items() if now - at > 600]:
+        del claimed[k]
+    skip = list(claimed)
+    return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id
+                           WHERE t.text IS NULL AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
+
+
+def finished(r, words, took, heard, seconds):
+    """Keep what was heard and tell whoever is waiting for it."""
+    if heard and seconds:
+        pace[:] = pace[0] * .95 + took, pace[1] * .95 + seconds
+        state["speed"] = round(pace[0] / pace[1], 2)
+    recent.append({"id": r["id"], "took": round(took, 1), "after": round(time.time() - r["start"] - (r["ms"] or 0) / 1000), "words": len(words)})
+    q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", " ".join(w[0] for w in words), json.dumps(words), int(time.time()), r["id"])
+    alerts.check_call(r["uid"])
+    live.send({"t": "calls"})
+
+
+def make(program, model, pcm, prompt):
+    """The words in one recording, and whether there was a voice to look for at all."""
+    clean = without_tones(pcm)
+    heard = has_voice(clean)
+    if not heard:
+        return [], heard
+    cut = lead(clean) if clean is not pcm else 0
+    words = confident(listen(program, model, clean[cut:], prompt))
+    for w in words:
+        w[1] += cut // 16  # times count from the start of the recording, not of what was listened to
+    return words, heard
+
+
+# ---------------------------------------------------------------- for a helper on another computer
+def job():
+    """Hand the next recording over, as audio and the names to expect."""
+    while r := waiting():
+        path = rec_path(r["wav"])
+        pcm = plain_audio(path)[:8000 * 2 * 600] if path else b""
+        if not pcm:
+            finished(r, [], 0, False, 0)
+            continue
+        claimed[r["id"]] = time.time()
+        state.update(step="helper", error="")
+        current.update(id=r["id"], began=time.time())
+        live.send({"t": "speech"})
+        return {"id": r["id"], "prompt": hint(r), "audio": base64.b64encode(pcm).decode()}
+    return None
+
+
+def done(b):
+    """What the helper made of it. Only for a recording it was handed, and only words of the expected shape."""
+    call_id = b.get("id")
+    if not isinstance(call_id, int) or claimed.pop(call_id, None) is None:
+        return
+    current.clear()
+    r = next(iter(q("SELECT id,uid,start,ms FROM calls WHERE id=?", call_id)), None)
+    if not r:
+        return
+    if b.get("error"):
+        log("transcript helper:", str(b["error"])[:200])
+        failed[call_id] += 1
+        if failed[call_id] >= 3:  # one odd file must not come back for ever
+            finished(r, [], 0, False, 0)
+        return
+    words = []
+    for w in b.get("words") if isinstance(b.get("words"), list) else []:
+        if len(words) < 2000 and isinstance(w, list) and len(w) == 3 and isinstance(w[0], str) and all(isinstance(v, (int, float)) and 0 <= v < 1e7 for v in w[1:]):
+            words.append([w[0][:80], int(w[1]), round(float(w[2]), 2)])
+    took = b.get("took")
+    finished(r, words, float(took) if isinstance(took, (int, float)) and 0 <= took < 1e5 else 0, bool(b.get("heard")), (r["ms"] or 0) / 1000)
 
 
 def loop():
@@ -346,7 +454,13 @@ def loop():
         wake.clear()
         q("DELETE FROM texts WHERE text IS NULL AND at<?", int(time.time()) - GIVE_UP)
         while True:
-            rows = q("SELECT c.id,c.uid,c.start,c.wav,c.ms,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id WHERE t.text IS NULL ORDER BY t.at DESC, c.id DESC LIMIT 1")
+            if offload.takes_over():
+                state.update(step="helper", error="", count=None)
+                break
+            if state["step"] == "helper":
+                state["step"] = "off"
+            r = waiting()
+            rows = [r] if r else []
             if not rows and not (wanted() and state["step"] == "off"):
                 if state["step"] == "work":
                     state["step"] = "ready"
@@ -359,22 +473,15 @@ def loop():
                 live.send({"t": "speech"})
                 if not rows:
                     break
-                r = rows[0]
                 path, begun = rec_path(r["wav"]), time.time()
                 current.update(id=r["id"], began=begun)
                 live.send({"t": "speech"})
                 pcm = plain_audio(path) if path else b""
-                clean = without_tones(pcm)
-                heard = has_voice(clean)
-                words = confident(listen(program, model, clean, hint(r))) if heard else []
-                took = time.time() - begun
-                if heard:
-                    pace[:] = pace[0] * .95 + took, pace[1] * .95 + len(pcm) / 16000
-                    state["speed"] = round(pace[0] / pace[1], 2)
-                recent.append({"id": r["id"], "took": round(took, 1), "after": round(time.time() - r["start"] - (r["ms"] or 0) / 1000), "words": len(words)})
-                q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", " ".join(w[0] for w in words), json.dumps(words), int(time.time()), r["id"])
-                alerts.check_call(r["uid"])
-                live.send({"t": "calls"})
+                words, heard = make(program, model, pcm, hint(r))
+                finished(r, words, time.time() - begun, heard, len(pcm) / 16000)
+            except Handed:
+                state.update(step="helper", error="")
+                break
             except Exception as e:  # a full disk, no internet or one odd file must not end the thread
                 log("speech:", repr(e))
                 state.update(step="error", count=None, error=str(e) if isinstance(e, Bad) else "The download failed. Check this computer's internet connection." if isinstance(e, OSError) else "Something went wrong. It tries again in a few minutes.")
@@ -382,7 +489,8 @@ def loop():
                 retry_at = time.time() + 300
                 break
             finally:
-                current.clear()
+                if current.get("id") not in claimed:  # the helper may have it by now
+                    current.clear()
 
 
 def again():

@@ -189,6 +189,14 @@
         <form id="f-words" class="card"><h2>Keywords</h2><label>Flag a call when its transcript has one of these, one per line <textarea name="keywords" rows="4" placeholder="mayday&#10;evac*&#10;10-33&#10;Main Street"></textarea></label>
           <p class="hint">Whole words only. A star stands for any ending, so evac* also finds evacuate. This works only where transcripts are turned on above, and a word the computer misheard is missed. To get a message, tick Keywords in transcripts for a destination under Alerts.</p>
           <p class="err" role="alert"></p><button class="primary">Save</button></form>
+        <div class="card" id="helper"><h2>Transcribe on another computer (optional)</h2>
+          <p class="hint">A faster computer at home can write the transcripts, so this one does not have to. It connects to this computer and fetches the audio over your own network. It costs nothing and nothing goes to the internet.</p>
+          <p id="hp-state"></p>
+          <label class="check" id="hp-fallbackl"><input id="hp-fallback" type="checkbox"> When it is offline, write them on this computer</label>
+          <div id="hp-new" hidden><ol class="how"><li>On the other computer (64-bit Linux), run: <code>git clone https://github.com/megahertzok/convwatch</code></li>
+            <li>Then: <code>sudo convwatch/helper-install.sh</code></li><li>Paste this when it asks. It is shown only now, and it is a password: do not share it.</li></ol>
+            <textarea id="hp-code" rows="4" readonly spellcheck="false" aria-label="Pairing code"></textarea><button type="button" id="hp-copy">Copy</button></div>
+          <div class="row"><button type="button" id="hp-pair">Get a pairing code</button><button type="button" id="hp-forget">Disconnect</button></div></div>
         <form id="f-speech" class="card"><h2>How transcripts are made</h2>
           <div class="grid"><label>Speech model <select name="speech_model"><option value="tiny">Fast, more mistakes (32 MB)</option><option value="base">Balanced (60 MB)</option><option value="small">Best, needs a fast computer (190 MB)</option></select></label>
           <label>Words to expect <input name="speech_words" maxlength="300" placeholder="Street names, 10-codes, unit types"></label></div>

@@ -117,8 +117,10 @@ function queueHead(s) {
   if (s.step === 'error') return ['bad', wait ? `Stopped, ${wait} waiting` : 'Stopped'];
   if (s.step === 'download') return ['busy', s.what === 'engine' ? 'Downloading the speech engine' : `Downloading the speech model, ${Math.floor(s.count[0] / s.count[1] * 100)}%`];
   if (!s.wanted && !wait) return ['off', 'Transcripts are off'];
+  if (s.step === 'helper' && s.helper && !s.helper.online && wait) return ['bad', `The other computer is offline, ${wait} waiting`];
   return wait ? ['busy', `${wait} waiting, ${span_(late)} behind`] : ['ok', 'Up to date'];
 }
+const writer = s => s.step === 'helper' && s.helper && s.helper.name || 'This computer';
 function drawQueue(box, s, full) {
   const [tone, head] = queueHead(s), stat = (v, t) => el('div', {className: 'stat'}, el('b', {textContent: v}), el('span', {textContent: t})), out = [];
   if (full) out.push(el('h2', {textContent: 'Transcripts right now'}), el('p', {className: 'tqhead ' + tone}, el('i'), head));
@@ -129,7 +131,7 @@ function drawQueue(box, s, full) {
   }
   if (s.wanted || s.waiting || s.day) {
     out.push(el('div', {className: 'stats'}, stat(s.waiting, 'waiting' + (s.audio ? `, ${span_(s.audio)} of audio` : '')), stat(s.oldest ? span_(Date.now() / 1000 - s.oldest) : 'None', 'behind, oldest waiting'), stat(!s.waiting ? 'Now' : s.left != null ? '~' + span_(s.left) : s.load ? 'Not soon' : '?', 'until caught up'), stat(s.hour, 'written in the last hour'), stat(s.day, 'in the last 24 hours')));
-    if (s.speed) out.push(el('p', {className: 'hint', textContent: s.speed <= 1 ? `This computer writes ${(1 / s.speed).toFixed(1)} times as fast as people talk.` : `This computer needs ${s.speed.toFixed(1)} seconds for each second of audio.`}));
+    if (s.speed) out.push(el('p', {className: 'hint', textContent: s.speed <= 1 ? `${writer(s)} writes ${(1 / s.speed).toFixed(1)} times as fast as people talk.` : `${writer(s)} needs ${s.speed.toFixed(1)} seconds for each second of audio.`}));
     if (s.load >= .95) out.push(el('p', {className: 'err', textContent: 'Calls come in faster than this computer can write them. Choose a faster model, or turn on transcripts for fewer talkgroups. Whatever waits longer than two days is dropped.'}));
   }
   const who = c => (c.src ? label(srcType(c), c.src) : 'No ID') + (c.tgt ? ', ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : ''), line = (c, t, cls) => { const b = el('button', {type: 'button', className: 'tqrow ' + (cls || '')}, el('time', {textContent: when(c.start)}), el('b', {textContent: who(c)}), el('span', {textContent: secs(c.ms)}), el('small', {textContent: t})); b.title = 'Play'; b.onclick = guard(() => play(c)); return b; };
@@ -140,7 +142,7 @@ function drawQueue(box, s, full) {
   if (full && me.admin) {
     const again = el('button', {type: 'button', textContent: 'Try again now'}), skip = el('button', {type: 'button', textContent: 'Clear the queue'});
     again.onclick = guard(async () => { await api('transcribe/retry', {}); setTimeout(guard(loadQueue), 600); }); skip.onclick = guard(async () => { if (!confirm(`Skip the ${s.waiting} waiting recordings? They stay, and you can still transcribe one from the player.`)) return; await api('transcribe/skip', {}); await loadQueue(); });
-    out.push(el('p', {className: 'hint', textContent: `Speech model: ${MODEL[s.model]}, ${mb(s.bytes)} MB, ${s.installed ? 'installed' : s.step === 'download' ? 'on its way' : 'not downloaded yet'}.`}));
+    out.push(el('p', {className: 'hint', textContent: s.step === 'helper' ? `${writer(s)} is writing them, with the speech model set on that computer.` : `Speech model: ${MODEL[s.model]}, ${mb(s.bytes)} MB, ${s.installed ? 'installed' : s.step === 'download' ? 'on its way' : 'not downloaded yet'}.`}));
     if (s.step === 'error' || s.waiting) out.push(el('div', {className: 'row'}, ...(s.step === 'error' ? [again] : []), ...(s.waiting ? [skip] : [])));
   }
   box.replaceChildren(...out);
@@ -148,6 +150,7 @@ function drawQueue(box, s, full) {
 async function loadQueue() {
   const set = page === 'settings' && showing() === 'watch', pb = page === 'playback'; if (!set && !pb || !may('recordings')) return;
   const s = await api('transcripts');
+  if (s.helper && me.admin) drawHelper(s.helper);
   if (set) drawQueue($('#tq-settings'), s, true);
   if (pb) { const d = $('#tq-play'), [tone, head] = queueHead(s); d.hidden = !s.wanted && !s.waiting && s.step !== 'download'; d.firstElementChild.replaceChildren(el('span', {className: 'tqhead ' + tone}, el('i'), 'Transcripts: ' + head[0].toLowerCase() + head.slice(1))); if (d.open) drawQueue(d.lastElementChild, s); }
 }
@@ -235,7 +238,17 @@ function drawMqtt(m) {
   $('#mq-state').textContent = !m.on ? 'Off. Nothing is published.' : m.ok ? 'Connected.' : m.error || 'Connecting.'; $('#mq-state').classList.toggle('err', m.on && !m.ok && !!m.error);
 }
 onForm('#f-mqtt', async f => { drawMqtt(await api('mqtt', read(f))); f.password.value = ''; toast('MQTT settings saved'); setTimeout(guard(init), 2500); });
-function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawClaude(d.claude); drawMqtt(d.mqtt); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
+function drawHelper(h) {
+  const t = $('#hp-state'); t.className = h.paired && h.name && !h.online ? 'err' : 'hint';
+  t.textContent = !h.paired ? 'Not set up. This computer writes the transcripts.' : h.online ? `${h.name} is connected and writing the transcripts.` : h.name ? `${h.name} was last heard from ${span_(h.ago)} ago.` : 'Waiting for the other computer to connect.';
+  $('#hp-fallback').checked = h.fallback; $('#hp-fallbackl').hidden = $('#hp-forget').hidden = !h.paired; $('#hp-pair').textContent = h.paired ? 'New pairing code' : 'Get a pairing code';
+  if (h.online) $('#hp-new').hidden = true;
+}
+$('#hp-pair').onclick = guard(async () => { if ($('#hp-pair').textContent.startsWith('New') && !confirm('The computer that is paired now stops working until you give it the new code.')) return; const r = await api('helper/pair', {}); drawHelper({paired: true, fallback: $('#hp-fallback').checked}); $('#hp-code').value = r.code; $('#hp-new').hidden = false; });
+$('#hp-copy').onclick = guard(async () => { await navigator.clipboard.writeText($('#hp-code').value); toast('Copied'); });
+$('#hp-forget').onclick = guard(async () => { if (!confirm('Disconnect the other computer? This one writes the transcripts again.')) return; drawHelper(await api('helper/forget', {})); $('#hp-new').hidden = true; });
+$('#hp-fallback').onchange = guard(async () => drawHelper(await api('helper/set', {fallback: $('#hp-fallback').checked})));
+function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
 onForm('#f-words', async f => { S = await api('settings', {keywords: f.keywords.value.split(/[\n,]+/)}); f.keywords.value = S.keywords.join('\n'); toast(S.keywords.length ? 'Keywords saved' : 'No keywords are watched now'); });
 onForm('#f-speech', f => saveSettings(f, 'Transcript settings saved')); onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
 

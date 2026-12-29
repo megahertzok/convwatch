@@ -2,6 +2,12 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.11 (2026-12-28)
+
+- New: transcripts can be written by a faster computer at home. Run `helper-install.sh` on it and pair it under Settings, Watch and transcripts. Free, and nothing goes to the internet.
+- Fixed: a transmission with paging tones followed by speech could get no transcript, or a garbled one.
+- Fixed: with no names set up, some recordings with speech got no transcript.
+
 ## 1.10 (2026-12-28)
 
 - New: tone-outs. Get an alert when paging tones drop on an analog channel, with what was said right after them if you want it.
