@@ -236,7 +236,7 @@ def look():
         stamp = int(os.stat(P("logo")).st_mtime)
     except FileNotFoundError:
         stamp = 0
-    return {k: settings[k] for k in ("department", "accent", "theme", "style")} | {"logo": stamp}
+    return {k: settings[k] for k in ("department", "accent", "theme")} | {"logo": stamp}
 
 
 
@@ -300,7 +300,7 @@ def shown_settings(role):
     if role.get("admin"):
         return settings
     keep = ("id", "name", "frequency_mhz", "mode", "enabled", "paused", "receiver")
-    return {**{k: settings[k] for k in ("department", "accent", "theme", "style")},
+    return {**{k: settings[k] for k in ("department", "accent", "theme")},
             "channels": [{k: c[k] for k in keep} for c in settings["channels"] if role["channels"] is None or c["id"] in role["channels"]]}
 
 
@@ -380,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
            "/api/signals": ("expert", "signals"), "/api/signals/dmr": ("expert", "signal_sources"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
            "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware"),
            "/api/recordings": ("recordings", "bulk_count"), "/api/recordings.zip": ("recordings", "bulk_zip")}
-    POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/passkeys/self": (None, "passkey_self"),
+    POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/look": (None, "my_look"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
             "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"),
             "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
@@ -541,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
         d = {"settings": shown_settings(self.role), "keys": shown_keys(self.role), "look": look(), "names": shown_names(self.role),
              "state": shown_state(self.role), "public": self.server.public,
              "me": {"id": me["id"], "name": me["name"], "role": self.role["name"], "admin": boss, "perms": self.role["perms"],
-                    "limited": users.limited(self.role), "password": bool(me["hash"]), "recaps": recaps.conf["on"], "code": sessions[token_hash(self.token())]["proof"] == "code:"},
+                    "limited": users.limited(self.role), "password": bool(me["hash"]), "style": me.get("style", "classic"), "recaps": recaps.conf["on"], "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
         if boss:
             d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
@@ -1080,6 +1080,10 @@ class Handler(BaseHTTPRequestHandler):
             raise Bad("Current password is wrong.")
         u = people.set_password(self.user["id"], b.get("new", ""))
         self.reply({"ok": True}, headers=self.stay(u))
+
+    def my_look(self, b):
+        people.set_style(self.user["id"], b.get("style"))
+        self.reply({"ok": True})
 
     # ---- people
     def user_save(self, b):

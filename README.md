@@ -509,10 +509,10 @@ DSD-neo's own notes list parts with unclear or noncommercial licenses, so do not
 Transcripts use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models (both MIT). RTL-SDR
 support comes from [rtl-sdr](https://github.com/osmocom/rtl-sdr). Maps use [Leaflet](https://leafletjs.com) and
 [OpenStreetMap](https://www.openstreetmap.org/copyright).
-The new interface uses the [Roboto](https://github.com/googlefonts/roboto-classic) font (SIL Open Font License, `web/fonts/LICENSE`).
+The optional new look uses the [Roboto](https://github.com/googlefonts/roboto-classic) font (SIL Open Font License, `web/fonts/LICENSE`).
 Its colors and type follow Motorola Solutions' public brand guide. It uses none of their logos or artwork, and ConvWatch is not
-made, approved or supported by Motorola Solutions. Prefer the earlier look, shown in the screenshots here? Pick **Classic** under
-Settings, Appearance.
+made, approved or supported by Motorola Solutions. Everyone starts with the Classic look, shown in the
+screenshots here. Each person can switch under Settings, My account, Look.
 
 
 ## About this project

@@ -370,9 +370,9 @@ $('#showlog').onclick = guard(async () => { const p = $('#log'); p.textContent =
 // ---- the smaller forms
 const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); toast(msg); };
 onForm('#f-store', f => saveSettings(f, 'Limits saved')); onForm('#f-scan', f => saveSettings(f, 'Scanning saved'));
-onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value, style: f.look.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme, style: S.style}); drawLook(); toast('Appearance saved'); });
-$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value, style: f.look.value}); drawLook(); };
-function drawLook() { $('#look-color').hidden = $('#f-look').look.value === 'new'; dock(); }
+onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme}); toast('Appearance saved'); });
+$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value}); };
+$('#my-look').onchange = guard(async e => { const style = e.target.value; await api('look', {style}); me.style = style; setLook({...applyLook.last, style}); dock(); toast(style === 'new' ? 'New look is on' : 'Back to Classic'); });
 $('#logo-file').onchange = async e => {
   const file = e.target.files[0], err = $('#f-look .err'); err.textContent = ''; if (!file) return;
   try { const image = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); }); setLook((await api('logo', {image})).look); toast('Logo saved'); } catch (x) { err.textContent = x.message || 'That file could not be read.'; } e.target.value = '';
@@ -403,7 +403,7 @@ $('#addpass').onclick = guard(async () => {
 });
 $('#copylink').onclick = guard(async () => { await navigator.clipboard.writeText($('#enroll-link').value); toast('Link copied'); });
 function drawAccount(d) {
-  $('#f-pass').hidden = !me.password; $('#f-pass h2').textContent = d.public ? 'Password for the local network' : 'Password'; $('#me-name').textContent = me.name; $('#me-role').textContent = 'Role: ' + me.role;
+  $('#f-pass').hidden = !me.password; $('#f-pass h2').textContent = d.public ? 'Password for the local network' : 'Password'; $('#me-name').textContent = me.name; $('#my-look').value = me.style; $('#me-role').textContent = 'Role: ' + me.role;
   const mine = d.passkeys.filter(p => p.user === me.id);
   $('#passkeys').replaceChildren(...mine.map(p => el('li', {}, el('span', {textContent: `${p.name}, ` + (p.used ? 'last used ' + when(p.used) : 'not used yet')}), button('Remove', async () => { if (!confirm(`Remove "${p.name}"? That device is signed out at once.`)) return; await api('passkeys/remove', {id: p.id}); await init(); }))));
   const can = d.public || me.admin && S.public_host; $('#addpass').hidden = !can;
@@ -417,7 +417,7 @@ function drawSettings(d) {
   const t = d.admin.tunnel; $('#f-public').public_host.value = S.public_host;
   $('#pub-state').textContent = t === 'on' ? `Tunnel is on for https://${S.public_host}. Signing in there needs a passkey or a one-time code.` : t === 'down' ? 'The tunnel is set up but not running. Run "sudo convwatch status" on the server.' : 'Off. This is optional. ConvWatch works fully on your own network without it.';
   $('#tunnel-off').hidden = !t || t === 'off';
-  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; $('#f-look').look.value = S.style; drawLook(); drawSettings.done = true; }
+  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; drawSettings.done = true; }
   watchTask.v ??= d.admin.version; if (drawAdmin(d.admin)) watchTask();
 }
 

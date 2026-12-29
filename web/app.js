@@ -41,7 +41,8 @@ const keyName = k => keys.find(x => x.kid === hex(k || 0, 4))?.label || 'Key ' +
 const alg = a => ({0x84: 'AES-256', 0x81: 'DES-OFB', 0x9F: 'DES-XL', 0x83: '3DES', 0x85: 'AES-128', 0xAA: 'ADP', 0x21: 'RC4', 0x22: 'DES', 0x24: 'AES-128', 0x25: 'AES-256'})[a] || (a ? 'ALG ' + hex(a, 2) : 'Privacy');
 
 // ---- appearance
-function setLook(l) {
+function setLook(l) {  // the site's name and colors, plus the look this person picked (kept for the sign-in page too)
+  l = {style: applyLook.last.style, ...l};
   applyLook(l); try { localStorage.setItem('look', JSON.stringify(l)); } catch {}
   document.querySelectorAll('.site').forEach(e => e.textContent = l.department || 'ConvWatch');
   document.querySelectorAll('.logo').forEach(e => { e.hidden = !l.logo; if (l.logo) e.src = 'logo?' + l.logo; });
@@ -518,7 +519,7 @@ async function init() {
   $('#login').hidden = $('#passkey').hidden = true; $('#app').hidden = false;
   document.querySelectorAll('.addname').forEach(e => e.hidden = !may('names')); $('#listen').hidden = !may('live'); $('#export').hidden = !may('export'); document.querySelectorAll('[data-need]').forEach(e => e.hidden = !may(e.dataset.need));
   if (!init.done) $('#offer').hidden = !me.code;
-  fillChannels(); setLook(d.look); drawChannels(); drawSettings(d);
+  fillChannels(); setLook({...d.look, style: me.style}); drawChannels(); drawSettings(d);
   if (!init.done && me.admin && !S.channels.length && !location.hash) location.hash = 'settings/channels';
   init.done = true;
 }

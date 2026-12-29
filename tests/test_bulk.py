@@ -128,10 +128,17 @@ class Listed(unittest.TestCase):
 
 
 class Interface(unittest.TestCase):
-    def test_new_unless_classic_is_picked(self):
-        self.assertEqual(server.look()["style"], "new")  # also for settings saved before there was a choice
+    def test_classic_until_a_person_opts_in(self):
+        people = server.people
+        for u in ("Ann", "Bo"):
+            people.save_user({"name": u, "role": "admin", "password": "long enough"})
+        ann, bo = people.named("Ann")["id"], people.named("Bo")["id"]
+        people.set_style(ann, "new")
+        people.save_user({"id": ann, "name": "AnnB", "role": "admin"})  # an edit by an administrator keeps it
+        self.assertEqual([people.get(x).get("style", "classic") for x in (ann, bo)], ["new", "classic"])
         with self.assertRaises(core.Bad):
-            core.clean_settings({"style": "other"})
+            people.set_style(ann, "other")
+        self.assertNotIn("style", server.look())
 
     def test_every_page_file_is_there(self):
         for name, _ in server.Handler.STATIC.values():

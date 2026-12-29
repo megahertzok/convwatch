@@ -277,8 +277,7 @@
       </section>
       <section data-cat="look" data-title="Appearance" data-icon="paint" data-admin hidden><form id="f-look" class="card"><h2>Appearance</h2>
         <label>Department or site name <input name="department" maxlength="60" placeholder="ConvWatch"></label>
-        <label>Interface <select name="look"><option value="new">New</option><option value="classic">Classic</option></select></label>
-        <fieldset id="look-color"><legend>Color</legend><div class="swatches"><label title="Green"><input type="radio" name="accent" value="green"><i data-accent="green"></i><span>Green</span></label><label title="Teal"><input type="radio" name="accent" value="teal"><i data-accent="teal"></i><span>Teal</span></label><label title="Blue"><input type="radio" name="accent" value="blue"><i data-accent="blue"></i><span>Blue</span></label><label title="Indigo"><input type="radio" name="accent" value="indigo"><i data-accent="indigo"></i><span>Indigo</span></label><label title="Violet"><input type="radio" name="accent" value="violet"><i data-accent="violet"></i><span>Violet</span></label><label title="Pink"><input type="radio" name="accent" value="pink"><i data-accent="pink"></i><span>Pink</span></label></div><p class="hint">Red and amber are left out because they mark emergencies and problems.</p></fieldset>
+        <fieldset><legend>Color</legend><div class="swatches"><label title="Green"><input type="radio" name="accent" value="green"><i data-accent="green"></i><span>Green</span></label><label title="Teal"><input type="radio" name="accent" value="teal"><i data-accent="teal"></i><span>Teal</span></label><label title="Blue"><input type="radio" name="accent" value="blue"><i data-accent="blue"></i><span>Blue</span></label><label title="Indigo"><input type="radio" name="accent" value="indigo"><i data-accent="indigo"></i><span>Indigo</span></label><label title="Violet"><input type="radio" name="accent" value="violet"><i data-accent="violet"></i><span>Violet</span></label><label title="Pink"><input type="radio" name="accent" value="pink"><i data-accent="pink"></i><span>Pink</span></label></div><p class="hint">These colors apply to the Classic look. Red and amber are left out because they mark emergencies and problems.</p></fieldset>
         <label>Theme <select name="theme"><option value="system">Match the device</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
         <div class="row"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Upload logo<input type="file" id="logo-file" accept="image/png,image/jpeg,image/webp"></label><button type="button" id="logo-remove">Remove logo</button></div>
         <p class="hint">The name and logo also show on the sign-in page.</p>
@@ -334,6 +333,8 @@
       </section>
       <section data-cat="account" data-title="My account" data-icon="user" hidden>
         <div class="card"><h2 id="me-name"></h2><p id="me-role" class="hint"></p><button type="button" class="signout">Sign out</button></div>
+        <div class="card"><h2>Look</h2><label>Interface <select id="my-look"><option value="classic">Classic</option><option value="new">New</option></select></label>
+          <p class="hint">Changes only what you see, on every device you sign in on.</p></div>
         <form id="f-pass" class="card"><h2>Password</h2>
           <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
           <label>New password <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>

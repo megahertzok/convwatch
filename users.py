@@ -182,6 +182,15 @@ class Users:
             self.users = left
             self.save()
 
+    def set_style(self, uid, style):
+        """Which interface this person sees. Classic until they pick the new one themselves."""
+        if style not in ("classic", "new"):
+            raise Bad("Unknown look.")
+        with self.mu:
+            self.load()
+            self.get(uid)["style"] = style
+            self.save()
+
     def set_password(self, uid, pw):
         with self.mu:
             u = self.get(uid)
