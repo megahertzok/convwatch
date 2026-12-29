@@ -102,7 +102,8 @@ def ask(system, text):
 def prompt():
     return ("You write short recaps of two-way radio traffic for the people who run the radio system. "
             "You get a log made by speech recognition on noisy radio audio, so words, names and numbers can be wrong. "
-            "Say only what the log supports. When something matters and is unclear, say it is unclear. Do not guess who people are.\n"
+            "Say only what the log supports. When something matters and is unclear, say it is unclear. Do not guess who people are. "
+            "Never write a patient's name or medical details, the name of a member of the public, a street address, phone number, date of birth or license plate. Radio and unit names are fine.\n"
             "Radio codes such as 10-codes and signals mean different things at different agencies, and speech recognition often mangles them: "
             "10-8 can show up as 10 8, ten eight, 108 or 10-A. " + (f"Here they mean:\n{conf['codes']}\n" if conf["codes"] else "") +
             "Write what a code means instead of the code. If one is not listed" + ("" if conf["codes"] else " here") + ", use its common meaning only when the rest of the log fits it, otherwise quote the code as it is.\n"

@@ -13,11 +13,13 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
 - Maps transmissions from radios that send GPS
 - Optional transcripts made on your own computer, searchable, that light up word by word during playback
-- Optional recaps by Claude, off by default, with your own API key and a spending limit
+- Completely optional recaps by Claude. Does nothing until you set it up with your own API key, and has a spending limit
 - Encryption watchdog, unknown radio flags and keywords
 - Incidents: group calls with notes, and export them as one file
 - Encrypted backup, and an audit log of who changed what
-- Optional alerts to Discord, Slack, Teams, Telegram, email and others, and a weekly summary
+- Optional alerts to Discord, Slack, Teams, Telegram, email and others, with their own schedules, and a weekly summary
+- Tone-out alerts, a silent channel alarm and a radio report card
+- Optional MQTT for Home Assistant
 - Decodes AES-256, DES and ADP (ARC4) calls when you load the key. Calls with an unknown key are logged and muted
 - Radio and talkgroup names, typed in or imported from CSV
 - Audio kept for a number of days or until the folder reaches a size, whichever comes first. Star what you want to keep forever
@@ -26,8 +28,12 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 
 ![The Calls page with three channels, one of them in use](docs/calls.png)
 
-> **This is a hobby project.** It is not meant for commercial, public safety or life-safety use. Do not rely on it to
-> catch an emergency. Use it at your own risk. See [About this project](#about-this-project).
+> **This is a hobby project for personal, non-commercial use only.** It is not meant for public safety or life-safety use.
+> Do not rely on it to catch an emergency. Use it at your own risk. See [About this project](#about-this-project).
+
+> **Claude is completely optional.** Out of the box, ConvWatch sends nothing to Claude or Anthropic. Nothing happens until you
+> turn it on, add your own API key and pick which channels or talkgroups it may see. Never send it patient information,
+> names of members of the public or addresses. See [Claude recaps](#claude-recaps-optional).
 
 ## Screenshots
 
@@ -277,8 +283,24 @@ and when it should catch up. The Playback page has a short version. Newest calls
 
 ## Claude recaps (optional)
 
-Skip this unless you want it. It is off by default and nothing else depends on it. With your own API key, Claude by Anthropic
-writes short recaps of conversations, once each ends, once a day, or when you press Recap.
+**This is completely optional. It does nothing until you set it up.** Skip this unless you want it. Nothing else depends on
+it. It takes three deliberate steps before any text leaves your computer: turn it on, enter your own Anthropic API key, and
+switch recaps on for a channel or talkgroup. After that, Claude by Anthropic writes short recaps of conversations, once each
+ends, once a day, or when you press Recap. The report card comment button uses it too.
+
+### Rules for using it
+
+- **Personal, non-commercial use only.** Do not use it for a business, a paid service, dispatch, or an agency's official records.
+- **No patient information.** No patient names, ages, dates of birth, medical details or anything else that identifies who is being treated.
+- **No addresses, and no names, phone numbers or license plates of members of the public.**
+- **ConvWatch cannot filter these out for you.** It sends the transcript as it is. If a channel or talkgroup can carry this kind of
+  traffic, such as EMS, medical, fire or law enforcement, leave recaps switched off for it. If you are not sure, leave it off.
+- **This is not a HIPAA-compliant system.** Do not put protected health information through it.
+- **Anthropic's terms apply to you.** Using your own API key means you accept their
+  [Commercial Terms](https://www.anthropic.com/legal/commercial-terms) and [Usage Policy](https://www.anthropic.com/legal/aup),
+  even for a hobby. Read them. You are responsible for what you send and for being allowed to share it.
+
+### What to know
 
 - **Text leaves your computer.** Transcripts go to Anthropic. Audio and encryption keys never do, and the API does not take audio anyway.
 - **You pick the traffic.** Every channel and talkgroup starts off. Nothing goes out from one you did not switch on, also not by hand. Calls that were encrypted on the air need one more switch.
@@ -286,6 +308,9 @@ writes short recaps of conversations, once each ends, once a day, or when you pr
 - **Some Claude plans include API credits.** The settings page explains how to use them without paying extra. Leave auto-reload off in the Claude Console, because only that stops charges for certain.
 - **Radio codes.** Codes differ between agencies, so list what yours mean. Claude uses that list first.
 - **You set the tone.** Professional, blunt or sarcastic, plus your own instructions. Jokes are off when someone may be hurt.
+
+Claude is told to leave such details out of what it writes. That is only a backstop: it happens after the text has already been
+sent, and it can miss.
 
 Recaps show on the Playback and Reports pages, and can go to the same places as alerts. They come from imperfect transcripts, so the
 recording is what counts. The API key is stored on your computer, never shown again, and included in encrypted backups.
@@ -332,7 +357,7 @@ Off until you turn it on under Settings, Alerts. ConvWatch publishes to your own
 | `event/<name>` | JSON for the same events alerts carry: emergency, tone, watchdog, quiet, keyword and so on |
 
 Home Assistant finds the channels and the emergency sensor by itself. Text only, never audio or keys. These topics carry names,
-and what was said for keyword and tone events, so anyone who can read your broker can read them. Use a password and keep it on
+the keyword for keyword events and what was said after tone-outs, so anyone who can read your broker can read them. Use a password and keep it on
 your own network.
 
 ## Users and roles
@@ -460,3 +485,5 @@ Solutions. Those names belong to their owners. This is not trying to replace the
 If you run a professional system, buy the professional tools.
 
 **Follow the law.** You are responsible for being allowed to monitor, decode and record the traffic you point this at.
+Being allowed to listen does not always mean being allowed to repeat what you heard. That applies to transcripts, alerts,
+MQTT, exports and Claude recaps alike.

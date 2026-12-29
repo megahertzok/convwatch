@@ -12,6 +12,7 @@ Newest first. ConvWatch shows this list under Settings, Updates and backup.
 - Changed: transcripts are only made when a voice is heard. Kerchunks, hiss and squelch noise are skipped, short answers like "copy" are kept, and text the computer is very unsure of is thrown away.
 - Changed: paging and alert tones are silenced before transcribing.
 - Changed: the call list runs to the bottom of the screen.
+- Changed: clearer rules for the optional Claude recaps (personal use only, no patient information or addresses), and Claude is told to leave such details out of what it writes.
 
 ## 1.9.1 (2026-12-28)
 
