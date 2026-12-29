@@ -169,6 +169,7 @@ class Channel:
         self.proc, self.tones, self.wake, self.stopping = None, None, threading.Event(), False
         self.log, self.nac, self.again = collections.deque(maxlen=400), None, False
         self.recent, self.starts, self.mdc, self.site = {}, {}, collections.deque(maxlen=50), 0
+        self.errs = collections.deque(maxlen=600)  # (when, voice errors per frame)
         self.timeline = collections.deque([(0, [])], maxlen=400)  # (when, calls): decides what a limited listener may hear
         os.makedirs(self.dir, exist_ok=True)
         status[self.id] = dict(BLANK)
@@ -393,19 +394,20 @@ class Channel:
         if analog:
             src, extra = self.mdc_ids(start, end)
             detail = " ".join(x for x in (detail, extra) if x)
+        heard = [v for t, v in list(self.errs) if start - 1 <= t <= end + 1.5] if row["category"] == 2 and not analog else []
         with lock:
             db.execute(
-                """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,proto,slot,cc,tone,to_radio,lat,lon,chan)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
+                """INSERT INTO calls(uid,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,freq,talker,detail,proto,slot,cc,tone,to_radio,lat,lon,chan,errs)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET start=excluded.start,end=excluded.end,
                 src=excluded.src,tgt=excluded.tgt,kind=excluded.kind,emergency=excluded.emergency,enc=excluded.enc,
                 alg=excluded.alg,kid=excluded.kid,nac=excluded.nac,freq=excluded.freq,talker=excluded.talker,
                 detail=excluded.detail,proto=excluded.proto,slot=excluded.slot,cc=excluded.cc,tone=excluded.tone,
-                to_radio=excluded.to_radio,lat=excluded.lat,lon=excluded.lon""",
+                to_radio=excluded.to_radio,lat=excluded.lat,lon=excluded.lon,errs=COALESCE(excluded.errs,errs)""",
                 (uid, start, end, src, tgt, kind, 1 if row.get("emergency") else 0, enc, row.get("enc_alg") if enc else None,
                  row.get("enc_key") if enc else None, code.get(2), self.freq, row.get("alias") or "", detail[:500],
                  "Analog" if analog else "DMR" if dmr else "P25",
                  (row.get("receive_slot") or row["slot"] + 1) if dmr else None, code.get(1), tone_text(row) if analog else None,
-                 int(kind == "private"), pos.get("lat"), pos.get("lon"), self.id))
+                 int(kind == "private"), pos.get("lat"), pos.get("lon"), self.id, round(sum(heard) / len(heard), 2) if heard else None))
             if row["category"] == 2 and src and not analog and not dmr:
                 self.link_requests(src, start, db.execute("SELECT id FROM calls WHERE uid=?", (uid,)).fetchone()["id"])
         if row["category"] == 2:
@@ -450,6 +452,8 @@ class Channel:
             self.set(snr=r(m.get("snr_db")), cfo=r(m.get("cfo_hz"), 0))
         elif t == "quality":
             v = m.get("p1_voice") or {}
+            if v.get("valid"):
+                self.errs.append((time.time(), v["errs_per_frame"]))
             self.set(voice_errs=round(v["errs_per_frame"], 2) if v.get("valid") else None)
 
     def api_loop(self):
@@ -592,6 +596,8 @@ class Channel:
             m = signaling.message("tones", title)
             m["tone"] = f"{a:.1f}/{b:.1f}" if b else f"{a:.1f}"
             frame = {**m, "kind": "Tones", "op": None, "mfid": None, "raw": m["tone"]}
+        if m["sig"] == "tones":
+            alerts.toned(self.id, m["tone"], now)
         with lock:
             # Every burst is its own event, unlike P25 blocks, so nothing is merged here.
             db.execute("INSERT INTO frames(at,last,chan,kind,op,src,tgt,to_radio,sig,title,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

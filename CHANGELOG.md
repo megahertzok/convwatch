@@ -2,6 +2,17 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.10 (2026-12-28)
+
+- New: tone-outs. Get an alert when paging tones drop on an analog channel, with what was said right after them if you want it.
+- New: silence alarm. Set, per channel, after how many hours without a transmission to be told.
+- New: a schedule for each alert destination: days and hours. Emergencies always come through.
+- New: MQTT, off by default. Channel status, who is talking, emergencies and alert events for Home Assistant and the like.
+- New: a radio report card on the Reports page, and a button to have Claude comment on it.
+- Changed: transcripts are only made when a voice is heard. Kerchunks, hiss and squelch noise are skipped, short answers like "copy" are kept, and text the computer is very unsure of is thrown away.
+- Changed: paging and alert tones are silenced before transcribing.
+- Changed: the call list runs to the bottom of the screen.
+
 ## 1.9.1 (2026-12-28)
 
 - Fixed: buttons and calls that sometimes needed a second click or tap. New traffic redrew the page in the middle of the press.

@@ -5,6 +5,9 @@ import alerts
 from core import P, keys, log, names, q, read_json, settings, write_private
 
 
+KERCHUNK = 1500  # milliseconds: keyed up with no time to say anything
+
+
 def summary(lo, hi, seen="1=1", args=(), undecoded="0", n=None):
     """What was heard between two times, as one person may see it: seen and args limit the calls."""
     n = n or names()
@@ -18,7 +21,10 @@ def summary(lo, hi, seen="1=1", args=(), undecoded="0", n=None):
     tgs = q(f"SELECT tgt AS id, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, COUNT(DISTINCT src) AS radios, SUM(enc) AS enc FROM calls WHERE {voice} AND NOT to_radio AND tgt>0 GROUP BY tgt ORDER BY calls DESC LIMIT 15", *a)
     radios = q(f"SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, MAX(start) AS last FROM calls WHERE {voice} AND src>0 GROUP BY src, mdc ORDER BY calls DESC LIMIT 15", *a)
     first = q(f"SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, MIN(start) AS first FROM calls WHERE start<? AND {seen} AND src>0 AND kind NOT IN ('signal','data','control') GROUP BY src, mdc HAVING first>=? ORDER BY calls DESC LIMIT 30", hi, *args, lo)
-    for r in radios + first:
+    card = q(f"""SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, MAX(ms) AS longest,
+        SUM(ms>0 AND ms<{KERCHUNK}) AS kerchunks, SUM(emergency) AS emergencies, SUM(COALESCE(flags,'')!='') AS flagged, AVG(errs) AS errs
+        FROM calls WHERE {voice} AND src>0 GROUP BY src, mdc ORDER BY calls DESC LIMIT 40""", *a)
+    for r in radios + first + card:
         r["type"] = "mdc" if r.pop("mdc") else "radio"
         r["name"] = mark(r["type"], r["id"])
     for r in tgs:
@@ -28,7 +34,7 @@ def summary(lo, hi, seen="1=1", args=(), undecoded="0", n=None):
         for f in r["flags"].split(","):
             if f in flags:
                 flags[f] += r["n"]
-    return {"from": lo, "to": hi, "total": total(lo, hi), "before": total(lo - (hi - lo), lo), "grid": grid, "talkgroups": tgs, "radios": radios, "new": first, "flags": flags,
+    return {"from": lo, "to": hi, "total": total(lo, hi), "before": total(lo - (hi - lo), lo), "grid": grid, "talkgroups": tgs, "radios": radios, "card": card, "new": first, "flags": flags,
             "emergencies": q(f"SELECT id,start,src,tgt,to_radio,kind,proto,chan FROM calls WHERE {w} AND emergency ORDER BY start DESC LIMIT 50", *a),
             "missed": [{**r, "name": keys.get(f"{r['kid'] or 0:04X}", {}).get("label", "")} for r in
                        q(f"SELECT kid, COUNT(*) AS calls FROM calls WHERE {w} AND enc AND {undecoded} GROUP BY kid ORDER BY calls DESC LIMIT 10", *a)]}
@@ -53,6 +59,9 @@ def as_text(d):
         out.append("Busiest talkgroups: " + ", ".join(f"{show(r)} ({r['calls']})" for r in d["talkgroups"][:3]) + ".")
     if d["radios"]:
         out.append("Busiest radios: " + ", ".join(f"{show(r)} ({r['calls']})" for r in d["radios"][:3]) + ".")
+    worst = max(d.get("card", []), key=lambda r: r["kerchunks"] or 0, default=None)
+    if worst and worst["kerchunks"]:
+        out.append(f"Most kerchunks: {show(worst)} ({worst['kerchunks']}).")
     out.append(f"Emergencies: {len(d['emergencies'])}.")
     out += [f"{alerts.FLAGS[f]}: {n} calls." for f, n in d["flags"].items() if n]
     if d["new"]:

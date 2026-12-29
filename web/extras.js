@@ -61,8 +61,21 @@ async function loadReport() {
     ...r.missed.map(m => el('li', {}, `Not decoded, ${m.name || (m.kid ? 'key ' + hex(m.kid, 4) : 'basic privacy')}`, el('b', {textContent: m.calls + (m.calls === 1 ? ' call' : ' calls')}))))));
   if (r.talkgroups.length) out.push(card('Busiest talkgroups', chart(r.talkgroups, 'tg')));
   if (r.radios.length) out.push(card('Busiest radios', chart(r.radios, 'radio')));
+  if (r.card.length) out.push(reportCard(r.card, from, to));
   if (r.new.length) out.push(card('Heard for the first time', el('p', {className: 'newids'}, ...r.new.flatMap(x => [idButton(x.type, x.id), ' ']))));
   $('#rep-title').textContent = `${day(from)} to ${day(dayStart(to, -1))}`; $('#rep-body').replaceChildren(...out); await loadRecaps(from / 1000, to / 1000);
+}
+function reportCard(rows, from, to) {
+  const head = ['Radio', 'Calls', 'On air', 'Average', 'Longest', 'Kerchunks', 'Emergencies', 'Voice errors'], cell = v => el('td', {textContent: v});
+  const table = el('table', {className: 'huse'}, el('thead', {}, el('tr', {}, ...head.map(t => el('th', {textContent: t})))), el('tbody', {}, ...rows.map(x => el('tr', {}, el('td', {}, idButton(x.type, x.id)),
+    ...[x.calls, air(x.ms), secs(x.ms / x.calls), secs(x.longest), x.kerchunks || 0, x.emergencies || 0, x.errs == null ? '-' : x.errs.toFixed(2)].map(cell)))));
+  const box = el('section', {className: 'card rep wide'}, el('h2', {textContent: 'Radio report card'}), el('div', {className: 'keytable'}, table),
+    el('p', {className: 'hint', textContent: 'A kerchunk is a transmission under 1.5 seconds. Voice errors are per digital voice frame as this computer received them, lower is better. A radio far above the others may have a weak path to the repeater.'}));
+  if (canRecap()) {
+    const said = el('p', {className: 'recap', hidden: true}), ask = button('Let Claude comment', async () => { ask.disabled = true; try { said.textContent = (await api('roast', {from: from / 1000, to: to / 1000})).text; said.hidden = false; } finally { ask.disabled = false; } });
+    ask.title = 'Sends these figures to Anthropic, for traffic with recaps switched on'; box.append(said, el('div', {className: 'row'}, ask));
+  }
+  return box;
 }
 rf.oninput = () => guard(loadReport)(); rf.onsubmit = e => e.preventDefault(); $('#rep-print').onclick = () => { const was = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; print(); document.documentElement.dataset.theme = was; };
 
@@ -88,10 +101,11 @@ async function drawWatch() {
     }
     const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); drawWatch.dirty = true; };
     rows.append(...Object.entries(w.tgs).map(([i, r]) => row(i, r)));
-    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, txtL, ...(cl ? [recL] : [])),
+    const quiet = el('input', {type: 'number', min: 0, max: 720, step: 0.25, value: w.quiet || '', placeholder: 'Off'});
+    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, txtL, ...(cl ? [recL] : []), el('label', {}, 'Alert after hours of silence', quiet)),
       ...(voice ? [el('p', {className: 'hint', textContent: 'Talkgroups that should be treated differently. Same means the same as the channel.'}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
     f.oninput = () => drawWatch.dirty = true;
-    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, text: txt.checked, recap: rec.checked, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
+    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, text: txt.checked, recap: rec.checked, quiet: quiet.value || 0, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
     return f;
   }), ...(S.channels.length ? [] : [el('p', {className: 'hint', textContent: 'Add a channel first.'})]));
 }
@@ -157,14 +171,15 @@ function drawAlerts(d) {
     const mail = p.kind === 'm365' || p.kind === 'google', st = p.status, chans = p.chans ? p.chans.map(chanName).join(', ') || 'no channels' : '';
     const need = mail && !p.signed_in, now = need ? 'Not signed in yet' : st.error ? 'Last try failed: ' + st.error : st.ok ? 'Last sent ' + when(st.ok) : mail ? 'Sends as ' + p.account : '';
     const btns = [...(mail ? [button(p.signed_in ? 'Sign in again' : 'Sign in', () => mailSignIn(p))] : []), ...(need ? [] : [button('Test', async () => { try { await api('alerts/test', {id: p.id}); toast('Sent. Check that it arrived.'); } finally { await init(); } })]), button('Edit', () => editAlert(p))];
-    return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : ''), p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
+    const times = (p.from != null ? `. From ${p.from}:00 until ${p.to}:00` : '') + (p.days ? `. ${p.days.length} days a week` : '');
+    return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : '') + times, p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
   }));
   $('#alert-none').hidden = d.alerts.length > 0; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }
 }
 function editAlert(p) {
   let kind = p?.kind || 'discord', made;
   const f = openDialog('#alert-dialog', p ? 'Edit ' + p.name : 'Add a destination', async f => {
-    const o = {id: p?.id || '', kind, name: f.elements.name.value, on: !p || f.elements.on.checked, short: f.elements.short.checked, events: [...f.querySelectorAll('.events :checked')].map(i => i.value), chans: f.elements.allchans.checked ? null : [...f.querySelectorAll('.achans :checked')].map(i => +i.value)};
+    const o = {id: p?.id || '', kind, name: f.elements.name.value, on: !p || f.elements.on.checked, short: f.elements.short.checked, events: [...f.querySelectorAll('.events :checked')].map(i => i.value), named_tones: f.elements.named_tones.checked, tone_words: f.elements.tone_words.checked, days: [...f.querySelectorAll('.days :checked')].map(i => +i.value), from: f.elements.from.value, to: f.elements.to.value, chans: f.elements.allchans.checked ? null : [...f.querySelectorAll('.achans :checked')].map(i => +i.value)};
     for (const i of f.querySelectorAll('.fields [name]')) o[i.name] = i.value;
     made = (await api('alerts', o)).id; toast('Saved');
     if (kind === 'm365' || kind === 'google') setTimeout(() => { const n = last.alerts.find(x => x.id === made); if (n && !n.signed_in) mailSignIn(n); }, 400);
@@ -173,6 +188,10 @@ function editAlert(p) {
   pick.replaceChildren(...Object.entries(last.alert_kinds).map(([k, v]) => opt(k, v[0]))); pick.value = kind; pick.parentElement.hidden = !!p;
   f.elements.name.value = p?.name || ''; f.elements.short.checked = !!p?.short; f.elements.on.checked = !p || p.on; f.elements.on.parentElement.hidden = !p;
   f.querySelector('.events').replaceChildren(...Object.entries(last.alert_events).map(([k, t]) => tick(k, t, p ? p.events.includes(k) : !['unknown', 'command', 'recap', 'keyword'].includes(k))));
+  const tones = () => f.querySelector('.tonesopt').hidden = !f.querySelector('.events [value=tone]').checked; f.querySelector('.events').onchange = tones; tones();
+  f.elements.named_tones.checked = !!p?.named_tones; f.elements.tone_words.checked = !!p?.tone_words;
+  f.querySelector('.days').replaceChildren(...'Monday Tuesday Wednesday Thursday Friday Saturday Sunday'.split(' ').map((t, i) => tick(i, t, !p?.days || p.days.includes(i))));
+  for (const s of f.querySelectorAll('.hours')) { s.replaceChildren(opt('', 'Any time'), ...Array.from({length: 24}, (_, h) => opt(h, String(h).padStart(2, '0') + ':00'))); s.value = p?.[s.name] ?? ''; }
   f.elements.allchans.checked = !p || p.chans === null; f.elements.allchans.onchange = () => f.querySelector('.achans').hidden = f.elements.allchans.checked; f.elements.allchans.onchange();
   f.querySelector('.achans').replaceChildren(...S.channels.map(c => tick(c.id, c.name, !!p?.chans?.includes(c.id)))); f.querySelector('.scope').hidden = S.channels.length < 2;
   function shape() {
@@ -210,7 +229,13 @@ function mailSignIn(p) {
   }
   begin(p.kind === 'm365'); d.showModal();
 }
-function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawClaude(d.claude); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
+function drawMqtt(m) {
+  const f = $('#f-mqtt'); if (!drawMqtt.done) { fill(f, {...m, password: ''}); drawMqtt.done = true; }
+  f.password.placeholder = m.stored ? 'Saved. Leave blank to keep it.' : '';
+  $('#mq-state').textContent = !m.on ? 'Off. Nothing is published.' : m.ok ? 'Connected.' : m.error || 'Connecting.'; $('#mq-state').classList.toggle('err', m.on && !m.ok && !!m.error);
+}
+onForm('#f-mqtt', async f => { drawMqtt(await api('mqtt', read(f))); f.password.value = ''; toast('MQTT settings saved'); setTimeout(guard(init), 2500); });
+function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawClaude(d.claude); drawMqtt(d.mqtt); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
 onForm('#f-words', async f => { S = await api('settings', {keywords: f.keywords.value.split(/[\n,]+/)}); f.keywords.value = S.keywords.join('\n'); toast(S.keywords.length ? 'Keywords saved' : 'No keywords are watched now'); });
 onForm('#f-speech', f => saveSettings(f, 'Transcript settings saved')); onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
 

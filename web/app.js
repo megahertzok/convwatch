@@ -474,6 +474,9 @@ function route() {
   if (page === 'settings') openSettings(sub); else guard(refresh)();
 }
 window.onhashchange = () => { route(); scrollTo(0, 0); };
+// The player floats over the page. Keep that much room under everything, however tall its transcript makes it.
+const dock = () => document.documentElement.style.setProperty('--dock', $('#player').offsetHeight ? $('#player').offsetHeight + 24 + 'px' : '0px');
+new ResizeObserver(dock).observe($('#player'));
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 let enroll = (location.hash.match(/^#enroll=([\w-]+)$/) || [])[1];

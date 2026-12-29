@@ -268,6 +268,10 @@ first time, it downloads the program and a speech model (32 to 190 MB). An inter
 mistakes, and never rely on a transcript for anything that matters. English only. Radio decoding always comes first, so on a
 Pi the transcripts can lag behind when it is busy. The transcript of an encrypted call is stored in plain text, like its recording.
 
+A transcript is only attempted when a voice is heard. A kerchunk, hiss or a squelch crash gets none, however long, and a quick
+"copy" still does. Text the computer is very unsure of is dropped. Paging tones and beeps are silenced first. The recording
+itself is never changed.
+
 **Transcripts right now**, on the same settings page, shows the download, what is being written, what waits, how far behind it is
 and when it should catch up. The Playback page has a short version. Newest calls go first.
 
@@ -308,8 +312,28 @@ Flags show in the call list and on the Reports page. To be told right away, add 
 | Webhook | Anything that accepts JSON, such as Home Assistant or Node-RED |
 
 Each destination gets only what you pick: emergencies, the watchdog, unknown radios, keywords, radios being disabled or monitored
-remotely, a channel that stops working, recaps, or the weekly summary. Messages are text only and pass through that company's servers. They never carry audio or
+remotely, paging tones, a silent channel, a channel that stops working, recaps, or the weekly summary. Each can have its own days
+and hours. Outside them messages are dropped, except emergencies.
+
+**Tone-outs** work on analog channels. Name a pair of tones in the call list to get "Station 2" instead of the frequencies. The
+words said after the tones can follow once they are transcribed. **The silence alarm** is set per channel under Watch and
+transcripts, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
+
+## Home Assistant and MQTT (optional)
+
+Off until you turn it on under Settings, Alerts. ConvWatch publishes to your own broker, under the prefix `convwatch`:
+
+| Topic | What it holds |
+|---|---|
+| `status` | `online` or `offline` |
+| `channel/<number>` | JSON: state (`off`, `down`, `idle`, `talking`), radio, talkgroup, encrypted, emergency |
+| `emergency` | `ON` or `OFF` |
+| `event/<name>` | JSON for the same events alerts carry: emergency, tone, watchdog, quiet, keyword and so on |
+
+Home Assistant finds the channels and the emergency sensor by itself. Text only, never audio or keys. These topics carry names,
+and what was said for keyword and tone events, so anyone who can read your broker can read them. Use a password and keep it on
+your own network.
 
 ## Users and roles
 

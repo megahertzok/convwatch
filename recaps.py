@@ -266,6 +266,41 @@ def by_hand(b, role, who):
     return {k: r[k] for k in ("id", "title", "text")}
 
 
+def roast(b, role):
+    """A short comment on the radios' report card, only from traffic that recaps are switched on for."""
+    if not conf["on"]:
+        raise Bad("Claude recaps are turned off.")
+    lo, hi = number(b.get("from"), 0, 2 ** 40, "From", int), number(b.get("to"), 0, 2 ** 40, "To", int)
+    w, args = users.visible(role)
+    rows = q(f"""SELECT src, proto='Analog' AS mdc, chan, tgt, to_radio, ms, enc, emergency FROM calls WHERE start>=? AND start<? AND src>0
+                 AND kind NOT IN ('signal','data','control') AND {w}""", lo, hi, *args)
+    n, card = names(), {}
+    for r in rows:
+        if not wants(r["chan"], None if r["to_radio"] else r["tgt"]) or r["enc"] and not conf["encrypted"]:
+            continue
+        kind = "mdc" if r["mdc"] else "radio"
+        c = card.setdefault((kind, r["src"]), {"name": (conf["names"] and n[kind].get(r["src"])) or f"Radio {r['src'] if conf['names'] else len(card) + 1}",
+                                             "calls": 0, "seconds": 0, "kerchunks": 0, "longest": 0, "emergency": False})
+        secs = (r["ms"] or 0) / 1000
+        c["calls"] += 1
+        c["seconds"] += secs
+        c["longest"] = max(c["longest"], secs)
+        c["kerchunks"] += 0 < secs < 1.5
+        c["emergency"] |= bool(r["emergency"])
+    if not card:
+        raise Bad("There is nothing to comment on. Only radios heard on channels and talkgroups with recaps switched on count.")
+    system = ("You comment on the usage figures of two-way radio users for the person who runs the system. A kerchunk is keying up for under 1.5 seconds "
+              "without saying anything useful. Use only these figures. Plain text without markdown, three to eight sentences.\n"
+              f"{STYLES[conf['style']]}\n" + (f"The administrator adds: {conf['extra']}\n" if conf["extra"] else "") +
+              "If any radio had an emergency, drop all humor.")
+    lines = [f"{c['name']}: {c['calls']} transmissions, {round(c['seconds'])} s on air, longest {round(c['longest'])} s, {c['kerchunks']} kerchunks"
+             + (", had an emergency" if c["emergency"] else "") for c in sorted(card.values(), key=lambda c: -c["calls"])[:20]]
+    try:
+        return {"text": ask(system, "Report card.\n" + "\n".join(lines))}
+    except Later as e:
+        raise Bad(str(e))
+
+
 def listing(role, lo, hi):
     """A recap is only shown to someone who may see every call it was made from."""
     w, args = users.visible(role)

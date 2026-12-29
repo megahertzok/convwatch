@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from core import Bad, NAME_TYPES, P, db, lock, log, q, read_json, write_private
 
 MAGIC = b"CONVWATCH-BACKUP-1\n"
-PARTS = {"settings": ["settings.json"], "keys": ["keys.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "claude.json"], "names": []}
+PARTS = {"settings": ["settings.json"], "keys": ["keys.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "claude.json", "mqtt.json"], "names": []}
 MOST = 40_000_000
 
 
@@ -58,7 +58,7 @@ def about(d):
     return {"made": d["made"], "version": d["version"], "parts": {
         "settings": f"{count(s.get('channels'), 'channel')}, {count(s.get('receivers'), 'receiver')}, watch rules and appearance", "keys": count(f.get("keys.json"), "key"),
         "names": count([r for x in d["names"].values() for r in x], "name"), "users": f"{count(u.get('users'), 'user')}, {count(f.get('passkeys.json'), 'passkey')} and the roles",
-        "alerts": count(f.get("alerts.json"), "alert destination") + (" and the Claude settings" if f.get("claude.json") else "")}}
+        "alerts": count(f.get("alerts.json"), "alert destination") + (" and the Claude settings" if f.get("claude.json") else "") + (" and MQTT" if f.get("mqtt.json") else "")}}
 
 
 def check(d, parts):

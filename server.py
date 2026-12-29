@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, core, hardware, health, incidents, mmdvm, passkeys, radio, recaps, reports, signaling, transcribe, users
+import alerts, audit, backup, core, hardware, health, incidents, mmdvm, mqtt, passkeys, radio, recaps, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -384,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
             "/api/incidents/drop": ("incidents", "incident_drop"), "/api/incidents/remove": ("incidents", "incident_remove"),
             "/api/transcribe/retry": ("admin", "transcribe_retry"), "/api/transcribe/skip": ("admin", "transcribe_skip"),
-            "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
+            "/api/mqtt": ("admin", "mqtt_save"), "/api/roast": ("recaps", "roast"), "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
             "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
             "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
             "/api/alerts/signin": ("admin", "alert_signin"), "/api/alerts/finish": ("admin", "alert_finish"), "/api/alerts/telegram": ("admin", "alert_telegram"),
@@ -504,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), claude=recaps.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), claude=recaps.shown(), mqtt=mqtt.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -1195,6 +1195,13 @@ class Handler(BaseHTTPRequestHandler):
     def recap(self, b):
         self.reply(recaps.by_hand(b, self.role, self.user["name"]))
 
+    def mqtt_save(self, b):
+        mqtt.save(b)
+        self.reply(mqtt.shown())
+
+    def roast(self, b):
+        self.reply(recaps.roast(b, self.role))
+
     def claude_save(self, b):
         recaps.save(b)
         transcribe.again()
@@ -1449,6 +1456,7 @@ def main():
     radio.modem.start()
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
+    mqtt.start(radio.status, radio.trouble, radio.active, radio.alarms)
     for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, recaps.loop, health.loop):
         threading.Thread(target=fn, daemon=True).start()
 

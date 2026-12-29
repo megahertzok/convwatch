@@ -3,7 +3,7 @@
 The speech engine (whisper.cpp) and its model are downloaded once, when someone first turns this on, and checked against
 speech.json. Calls wait in the "texts" table and are done newest first, at low priority, so radio decoding always wins.
 """
-import array, collections, hashlib, http.client, json, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
+import array, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
 
 import alerts, recaps, users
 from core import DATA, P, Bad, live, log, names, plain_audio, q, read_json, rec_path, settings, write_private
@@ -235,6 +235,87 @@ def read_words(d):
     return out
 
 
+def without_tones(pcm):
+    """Silence steady tones: paging pairs, long alert tones and courtesy beeps make the model invent words.
+
+    One steady sine wave obeys x[n] + x[n-2] = a * x[n-1]. A block that nearly does, and keeps the same pitch for 0.4
+    seconds, is a tone. Speech has many pitches at once and does not hold still. The audio comes back the same length,
+    so word times still match.
+    """
+    x, size = array.array("h", pcm[:len(pcm) // 2 * 2]), 256
+    pitch = []
+    for start in range(0, len(x), size):
+        f = x[start:start + size]
+        both, mid = [p + r for p, r in zip(f, f[2:])], f[1:-1]
+        power, own = sum(v * v for v in mid), 0
+        if len(f) > 8 and power / len(f) > 150 ** 2:
+            a = sum(p * r for p, r in zip(both, mid)) / power
+            if abs(a) < 1.99 and sum((p - a * r) ** 2 for p, r in zip(both, mid)) < .06 * power:
+                own = math.acos(a / 2) * 8000 / (2 * math.pi)
+        pitch.append(own)
+    tone, i = set(), 0
+    while i < len(pitch):
+        j = i + 1
+        while pitch[i] and j < len(pitch) and abs(pitch[j] - pitch[i]) <= max(6, pitch[i] * .012):
+            j += 1
+        if pitch[i] and j - i >= 12:
+            tone.update(range(max(0, i - 1), min(len(pitch), j + 1)))  # the edges are half tone
+        i = j
+    for k in tone:
+        x[k * size:(k + 1) * size] = array.array("h", bytes(2 * len(x[k * size:(k + 1) * size])))
+    return x.tobytes() if tone else pcm
+
+
+QUIET = 120  # loudness of 32768, about -49 dB: below this there is nothing to make out
+SURE = .4    # the model's own average confidence in its words, below this they are guesses
+
+
+def has_voice(pcm):
+    """Whether someone's voice is in there, however briefly. A quick "copy" counts. A kerchunk, hiss, a squelch crash
+    or a click does not, whatever its length.
+
+    Vowels repeat at the pitch of the voice, 70 to 400 times a second, and drift only slowly. This wants about a tenth
+    of a second of that, loud enough to hear, and stops looking as soon as it has it.
+    """
+    x = array.array("h", pcm[:len(pcm) // 2 * 2])
+    mul, run, found, before = operator.mul, 0, 0, 0
+    for start in range(0, len(x) - 255, 128):
+        f = x[start:start + 256]
+        mean = sum(f) / 256
+        f = [v - mean for v in f]
+        total, lag = sum(map(mul, f, f)), 0
+        if total > 256 * QUIET ** 2:
+            squares = [v * v for v in f]
+            head, tail, best, dipped = total, total, .4, False
+            for k in range(1, 115):
+                head -= squares[256 - k]
+                tail -= squares[k - 1]
+                if not head or not tail:
+                    break
+                r = sum(map(mul, f, f[k:])) / math.sqrt(head * tail)
+                dipped = dipped or r < .25  # the first, trivial likeness to itself has worn off
+                if dipped and k >= 20 and r > best:
+                    best, lag = r, k
+            if lag:  # one pure tone is a beep, not a voice
+                both = [p + r for p, r in zip(f, f[2:])]
+                mid = f[1:-1]
+                power = sum(map(mul, mid, mid))
+                a = sum(map(mul, both, mid)) / power
+                if sum((p - a * r) ** 2 for p, r in zip(both, mid)) < .01 * power:
+                    lag = 0
+        run = run + 1 if lag and before and abs(lag - before) <= max(3, before * .15) else 1 if lag else 0
+        before = lag
+        if run >= 3:
+            found += 3 if run == 3 else 1
+            if found >= 6:
+                return True
+    return False
+
+
+def confident(words):
+    return words if words and sum(w[2] for w in words) / len(words) >= SURE else []
+
+
 def listen(program, model, pcm, prompt):
     ms = len(pcm) // 16
     x = array.array("h", pcm[:len(pcm) // 2 * 2])
@@ -283,9 +364,11 @@ def loop():
                 current.update(id=r["id"], began=begun)
                 live.send({"t": "speech"})
                 pcm = plain_audio(path) if path else b""
-                words = listen(program, model, pcm, hint(r)) if len(pcm) > 8000 else []
+                clean = without_tones(pcm)
+                heard = has_voice(clean)
+                words = confident(listen(program, model, clean, hint(r))) if heard else []
                 took = time.time() - begun
-                if len(pcm) > 8000:
+                if heard:
                     pace[:] = pace[0] * .95 + took, pace[1] * .95 + len(pcm) / 16000
                     state["speed"] = round(pace[0] / pace[1], 2)
                 recent.append({"id": r["id"], "took": round(took, 1), "after": round(time.time() - r["start"] - (r["ms"] or 0) / 1000), "words": len(words)})

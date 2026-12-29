@@ -6,11 +6,13 @@ Email goes through Microsoft Graph or the Gmail API with a sign-in that can only
 import base64, collections, hashlib, json, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 
-from core import Bad, P, db, keys, lock, log, names, q, read_json, settings, write_private
+import mqtt
+from core import Bad, P, db, keys, lock, log, names, number, q, read_json, settings, write_private
 
 EVENTS = {
     "emergency": "Emergency calls and alarms", "watchdog": "Encryption watchdog", "unknown": "Unknown radios", "keyword": "Keywords in transcripts",
     "command": "Radio disabled, enabled or monitored remotely",
+    "tone": "Paging tones (tone-outs)", "quiet": "A channel has gone silent",
     "trouble": "A channel stops or comes back", "health": "This computer runs low or hot", "report": "Weekly summary", "recap": "Recaps by Claude",
 }
 # name, then the fields a person fills in: (field, label, secret, must match)
@@ -250,13 +252,41 @@ outbox = queue.Queue()
 def send(event, title, text="", chan=None, plain="", **facts):
     """Hand one message to every destination that wants it. Never waits for the network."""
     outbox.put((event, title, text, chan, plain, facts))
+    if event not in ("report", "recap"):
+        mqtt.event(event, title, text, {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said")})
+
+
+def on_time(p, now=None):
+    """Whether this destination's days and hours include now. Hours past midnight belong to the day they began."""
+    t = time.localtime(now or time.time())
+    a, b, day = p.get("from"), p.get("to"), t.tm_wday
+    if a is not None and b is not None and a != b:
+        if a < b:
+            if not a <= t.tm_hour < b:
+                return False
+        elif t.tm_hour < b:
+            day = (day - 1) % 7
+        elif t.tm_hour < a:
+            return False
+    return p.get("days") is None or day in p["days"]
+
+
+def wants(p, event, chan, facts):
+    if not p["on"] or event not in p["events"] or (chan and p["chans"] is not None and chan not in p["chans"]):
+        return False
+    if event == "tone":
+        if p.get("named_tones") and not facts.get("named"):
+            return False
+        if facts.get("said") and (p["short"] or not p.get("tone_words")):
+            return False  # the words that followed only go where someone asked for them
+    return event == "emergency" or on_time(p)
 
 
 def outbox_loop():
     while True:
         event, title, text, chan, plain, facts = outbox.get()
         for p in list(places):
-            if not p["on"] or event not in p["events"] or (chan and p["chans"] is not None and chan not in p["chans"]):
+            if not wants(p, event, chan, facts):
                 continue
             seen, now = sent[p["id"]], time.time()
             while seen and seen[0] < now - 3600:
@@ -264,7 +294,7 @@ def outbox_loop():
             if len(seen) > HOURLY and event != "emergency":
                 continue
             seen.append(now)
-            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "")}}
+            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said")}}
             if len(seen) > HOURLY and event != "emergency":
                 m = {"event": event, "title": "ConvWatch is pausing alerts here", "text": "Too many in one hour. Emergencies still come through. The rest are in the call log.", "facts": {}}
             elif p["short"] and event != "report":
@@ -310,7 +340,17 @@ def save_place(b):
     old = find(b["id"]) if b.get("id") else None
     new = {"id": old["id"] if old else secrets.token_hex(6), "kind": kind, "name": str(b.get("name", "")).strip()[:40] or title, "on": bool(b.get("on", True)),
            "events": [e for e in EVENTS if e in (b.get("events") or [])], "short": bool(b.get("short")),
-           "chans": None if b.get("chans") is None else [int(c) for c in b["chans"] if str(c).isdigit()]}
+           "chans": None if b.get("chans") is None else [int(c) for c in b["chans"] if str(c).isdigit()],
+           "named_tones": bool(b.get("named_tones")), "tone_words": bool(b.get("tone_words")),
+           "days": None if b.get("days") is None else sorted({int(d) for d in b["days"] if str(d) in "0123456" and str(d)})}
+    for k in ("from", "to"):
+        new[k] = None if b.get(k) in (None, "") else number(b[k], 0, 23, "Hour", int)
+    if (new["from"] is None) != (new["to"] is None):
+        raise Bad("Set both hours, or neither.")
+    if new["days"] == []:
+        raise Bad("Choose at least one day.")
+    if new["days"] and len(new["days"]) == 7:
+        new["days"] = None
     for f, what, hide, pattern in fields:
         v = str(b.get(f) or "").strip()
         if hide and not v and old:
@@ -377,7 +417,7 @@ def telegram_chats(token, pid=None):
 
 
 # ---------------------------------------------------------------- what each channel and talkgroup should do
-WATCH = {"enc": "", "unknown": False, "text": False, "recap": False}
+WATCH = {"enc": "", "unknown": False, "text": False, "recap": False, "quiet": 0}
 
 
 def rule(chan, tgt=None):
@@ -396,6 +436,9 @@ def clean_watch(b):
                 if not re.fullmatch(r"|enc|clear|kid:[0-9A-F]{4}", str(r[k])):
                     raise Bad("Unknown encryption rule.")
                 out[k] = str(r[k])
+            elif k == "quiet":
+                if not part:  # silence is judged for a whole channel
+                    out[k] = round(number(r[k] or 0, 0, 720, "Hours of silence"), 2)
             else:
                 out[k] = bool(r[k])
         return out
@@ -434,6 +477,38 @@ def keywords_in(text):
     return out
 
 
+# ---------------------------------------------------------------- tone-outs
+paged = {}  # channel id: (when the tones were heard, what they are called)
+
+
+def tone_key(tone):
+    a, _, b = tone.partition("/")
+    return round(float(a) * 10) * 100000 + round(float(b) * 10) if b else round(float(a) * 10)
+
+
+def toned(chan, tone, at):
+    name = names()["tones"].get(tone_key(tone))
+    label = name or " then ".join(tone.split("/")) + " Hz"
+    if not once(("tone", chan, tone), 60):
+        return
+    paged[chan] = (at, label, bool(name))
+    where = next((c["name"] for c in settings["channels"] if c["id"] == chan), "")
+    send("tone", f"Tone-out: {label}", ", ".join(x for x in (where, time.strftime("%b %-d %H:%M:%S", time.localtime(at))) if x), chan,
+         "Paging tones were heard", tone=tone, name=name, channel=where, named=bool(name))
+
+
+def after_tones(r, text):
+    """The first transcript after a page, for those who asked for what was said."""
+    at, label, named_ = paged.get(r["chan"], (0, "", False))
+    if not at or r["to_radio"] or not at - 15 <= r["start"] <= at + 90 or time.time() > at + 1800:
+        return
+    first = q("""SELECT id FROM calls WHERE chan=? AND start BETWEEN ? AND ? AND NOT to_radio AND kind NOT IN ('signal','data','control')
+                 ORDER BY start,id LIMIT 1""", r["chan"], int(at) - 15, int(at) + 90)
+    if first and first[0]["id"] == r["id"]:
+        paged.pop(r["chan"], None)
+        send("tone", f"After the {label} tones", text, r["chan"], "Paging tones were heard", named=named_, said=True)
+
+
 def check_call(uid):
     """Compare a call with its rules. Called again as more about the call becomes known, so it only acts on what is new."""
     r = next(iter(q("SELECT id,start,src,tgt,to_radio,kind,enc,alg,kid,proto,chan,wav,flags FROM calls WHERE uid=?", uid)), None)
@@ -451,7 +526,10 @@ def check_call(uid):
             flags.add("key")
     if want["unknown"] and r["src"] and r["src"] not in names()["mdc" if analog else "radio"]:
         flags.add("unknown")
-    said = keywords_in(next((x["text"] for x in q("SELECT text FROM texts WHERE call_id=?", r["id"])), None))
+    text = next((x["text"] for x in q("SELECT text FROM texts WHERE call_id=?", r["id"])), None)
+    if text:
+        after_tones(r, text)
+    said = keywords_in(text)
     if said:
         flags.add("keyword")
     if flags == had:
@@ -509,6 +587,29 @@ def command(chan, sig, title, src, tgt, at, proto):
              target=w["facts"]["talkgroup"], target_id=tgt, channel=w["facts"]["channel"])
 
 
+armed, silent = {}, {}  # channel id: since when silence counts, and since when it has been reported
+
+
+def check_quiet(i, name, healthy, now=None):
+    """Dead air: nothing at all heard on a channel for the hours its rule allows. Time off or broken does not count."""
+    now = now or time.time()
+    hours = rule(i)["quiet"]
+    if not hours or not healthy:
+        armed.pop(i, None), silent.pop(i, None)
+        return
+    armed.setdefault(i, now)
+    last = max(q("SELECT MAX(start) AS t FROM calls WHERE chan=?", i)[0]["t"] or 0, q("SELECT MAX(at) AS t FROM frames WHERE chan=?", i)[0]["t"] or 0)
+    span = f"{round(hours * 60)} minutes" if hours < 2 else f"{hours:g} hours"
+    if i in silent:
+        if last > silent[i]:
+            silent.pop(i)
+            send("quiet", f"{name} is heard again", "Traffic is back.", i, "A quiet channel is heard again", channel=name)
+    elif now - max(last, armed[i]) > hours * 3600:
+        silent[i] = now
+        send("quiet", f"{name} has been silent for {span}", "The receiver is running but nothing has been heard. Check the repeater and the antenna.",
+             i, "A channel has gone silent", channel=name)
+
+
 def trouble_loop(status, active):
     """A channel counts as down after two minutes, so restarts and settings changes stay quiet."""
     since, down = {}, set()
@@ -521,6 +622,10 @@ def trouble_loop(status, active):
                 since.pop(i), down.discard(i)
         for i, name in chans.items():
             s = status(i)
+            try:
+                check_quiet(i, name, not s)
+            except Exception as e:
+                log("quiet:", repr(e))
             if not s:
                 since.pop(i, None)
                 if i in down:

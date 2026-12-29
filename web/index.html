@@ -181,6 +181,7 @@
         <div class="card"><h2>Watch and transcripts</h2>
           <ul class="tips"><li>The encryption watchdog flags calls that break the rule you set, such as a radio talking in the clear on an encrypted talkgroup.</li>
           <li>An unknown radio is one without a name under Radios. Name it and the flag goes away.</li>
+          <li>The silence alarm tells you when nothing at all was heard on a channel for that long. Tick "A channel has gone silent" for a destination under Alerts.</li>
           <li>Transcripts are written on this computer. Audio is never sent out. Expect mistakes, and never rely on one for anything that matters.</li></ul>
           <p class="hint">Flags show in the call list and in Reports. To be told right away, add a destination under Alerts.</p></div>
         <div id="tq-settings" class="card tq"></div>
@@ -200,6 +201,17 @@
           <div id="alert-list" class="items"></div><p id="alert-none" class="empty">Nothing is sent anywhere yet.</p></div>
         <form id="f-report" class="card"><h2>Weekly summary</h2><div class="grid"><label>Day <select name="report_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
           <label>Hour (0 to 23) <input name="report_hour" type="number" min="0" max="23"></label></div><p class="hint">It covers the seven days before and goes to every destination with Weekly summary ticked. The full version is always under Reports.</p>
+          <p class="err" role="alert"></p><button class="primary">Save</button></form>
+        <form id="f-mqtt" class="card" autocomplete="off"><h2>Home Assistant and MQTT (optional)</h2>
+          <p class="hint">Publishes whether each channel is talking, who is talking, emergencies and the same events alerts carry, to your own MQTT broker. Text only. Off until you turn it on.</p>
+          <p id="mq-state" class="hint"></p>
+          <label class="check"><input name="on" type="checkbox"> Publish to MQTT</label>
+          <div class="grid"><label>Broker address <input name="host" placeholder="homeassistant.local" autocapitalize="none" spellcheck="false"></label><label>Port <input name="port" type="number" min="1" max="65535"></label>
+          <label>User name <input name="user" autocomplete="off" autocapitalize="none" spellcheck="false"></label><label>Password <input name="password" type="password" autocomplete="new-password"></label>
+          <label>Topic prefix <input name="topic" maxlength="40" autocapitalize="none" spellcheck="false"></label></div>
+          <label class="check"><input name="tls" type="checkbox"> Use a secure connection (TLS, usually port 8883)</label>
+          <label class="check"><input name="discovery" type="checkbox"> Let Home Assistant find the channels by itself</label>
+          <p class="hint">Without TLS the password and messages cross your network readable. Keep the broker on your own network.</p>
           <p class="err" role="alert"></p><button class="primary">Save</button></form>
       </section>
       <section data-cat="claude" data-title="Claude (optional)" data-icon="spark" data-admin hidden>
@@ -347,6 +359,10 @@
     <fieldset><legend>Tell me about</legend><div class="checks events"></div></fieldset>
     <fieldset class="scope"><legend>Channels</legend><label class="check"><input name="allchans" type="checkbox"> Every channel</label><div class="checks achans"></div></fieldset>
     <label class="check"><input name="short" type="checkbox"> Leave out names, IDs and talkgroups</label>
+    <fieldset class="tonesopt"><legend>Tone-outs</legend><label class="check"><input name="named_tones" type="checkbox"> Only tone pairs I have named</label><label class="check"><input name="tone_words" type="checkbox"> Also send what was said right after the tones</label>
+      <p class="hint">Heard on analog channels. To name a pair, select it in the call list. What was said needs transcripts turned on for the channel, and it leaves this computer in the message.</p></fieldset>
+    <fieldset><legend>When</legend><div class="checks days"></div><div class="grid"><label>From <select name="from" class="hours"></select></label><label>Until <select name="to" class="hours"></select></label></div>
+      <p class="hint">Outside these times messages are dropped, not saved for later. Emergencies always come through. The clock is this computer's.</p></fieldset>
     <label class="check"><input name="on" type="checkbox"> Turned on</label>
     <p class="err" role="alert"></p><div class="row"><button class="primary">Save</button><button type="button" class="cancel">Cancel</button><button type="button" class="remove">Remove</button></div></form></dialog>
   <dialog id="mail-dialog" class="big"><div class="mail"><h2></h2><div class="body"></div><p class="err" role="alert"></p><button type="button" class="cancel">Cancel</button></div></dialog>
