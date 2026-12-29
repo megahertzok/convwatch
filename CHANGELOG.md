@@ -2,6 +2,14 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.13 (2026-12-29)
+
+- Fixed: a call or data message kept only the last position a radio sent, so its trail lost the ones before. Every position is now kept. Positions already lost cannot be brought back.
+- Fixed: on the map, the moving line and arrows disappeared when positions were more than 15 minutes apart. They now cover the whole trail, and the part after a long silence is dotted.
+- Fixed: the moving line never showed on devices set to reduce motion, even when it was switched on. It now starts switched off there, and you can turn it on under What is shown.
+- Changed: positions 10 m apart now count as movement, down from 25 m. When a radio has no trail, the map says why.
+- Changed: the channels no longer show on the Map page, so the map is larger. Emergency alarms still do.
+
 ## 1.12 (2026-12-28)
 
 - New: an optional new look, with the pages in a rail on the left, larger type, and a channel panel that turns solid blue while someone is talking. Nothing changes until you pick it, and each person picks for themselves under Settings, My account, Look.

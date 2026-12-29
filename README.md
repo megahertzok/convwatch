@@ -414,6 +414,7 @@ second late, because ConvWatch waits until it knows whose call it is.
 
 Transmissions that carry a GPS position appear on the Map page and get a pin button in the call log. Each radio is shown where it
 was last heard. Select one to see its trail, with arrows and a moving line for the direction, and press play to replay the trip.
+A trail needs at least two positions more than about 10 m apart. If your device is set to reduce motion, the moving line starts switched off.
 **What is shown** turns each part on or off for your browser. Lines join the positions radios sent, not the roads they took. The map background is
 loaded by your browser from OpenStreetMap, so that service sees which area you are viewing. It is not sent radio IDs,
 positions or audio.

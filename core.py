@@ -372,6 +372,11 @@ CREATE TABLE IF NOT EXISTS frames(
 CREATE INDEX IF NOT EXISTS frames_at ON frames(at);
 -- Radio IDs someone took off the list. Calls up to "until" no longer put them on it.
 CREATE TABLE IF NOT EXISTS dropped(type TEXT, id INTEGER, until INTEGER, PRIMARY KEY(type, id));
+-- Every position a radio sent. A call keeps only its newest one, so a trail is made from these.
+CREATE TABLE IF NOT EXISTS places(id INTEGER PRIMARY KEY, at INTEGER, chan INTEGER, src INTEGER, lat REAL, lon REAL, call_id INTEGER);
+CREATE INDEX IF NOT EXISTS places_call ON places(call_id);
+CREATE INDEX IF NOT EXISTS places_src ON places(src, at);
+CREATE TRIGGER IF NOT EXISTS places_gone AFTER DELETE ON calls BEGIN DELETE FROM places WHERE call_id=old.id; END;
 -- What was said. A row without text is waiting its turn.
 CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text TEXT, words TEXT);
 """)

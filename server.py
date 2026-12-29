@@ -59,6 +59,7 @@ def cleanup_loop():
             q("DELETE FROM frames WHERE last<?", now - settings["signal_days"] * 86400)
             q("DELETE FROM frames WHERE id<=(SELECT MAX(id) FROM frames)-200000")
             q("DELETE FROM texts WHERE call_id NOT IN (SELECT id FROM calls)")
+            q("DELETE FROM places WHERE call_id IS NULL AND at<?", now - 86400)
             keep = {r["wav"] for r in q("SELECT wav FROM calls WHERE (keep OR " + incidents.HELD + ") AND wav IS NOT NULL")}
             q("DELETE FROM audit WHERE at<?", now - 730 * 86400)
             if settings["log_days"]:
@@ -771,7 +772,12 @@ class Handler(BaseHTTPRequestHandler):
         hours = a.get("hours", ["24"])[0]
         since = time.time() - (int(hours) if hours.isdigit() and len(hours) < 6 else 24) * 3600
         w, args = call_filter({"radio": a.get("radio", [""])}, self.role)
-        self.reply(without_places(q(f"SELECT {CALL_COLS} FROM calls WHERE lat IS NOT NULL AND start>=? AND {w} ORDER BY id DESC LIMIT 2000", int(since), *args), self.role))
+        cols = CALL_COLS.replace("lat,lon,", "")
+        rows = q(f"""SELECT * FROM (
+            SELECT {cols},lat,lon,start AS at,0 AS nth FROM calls WHERE lat IS NOT NULL AND start>=? AND {w} AND id NOT IN (SELECT call_id FROM places WHERE call_id IS NOT NULL)
+            UNION ALL SELECT c.*,p.lat,p.lon,p.at,p.id FROM places p JOIN (SELECT {cols} FROM calls WHERE end>=? AND {w}) c ON c.id=p.call_id WHERE p.at>=?)
+            ORDER BY at DESC, nth DESC, id DESC LIMIT 4000""", int(since), *args, int(since), *args, int(since))
+        self.reply(without_places([{**r, "start": r["at"]} for r in rows], self.role))
 
     def signal_rows(self, a, limit):
         g = lambda k: a.get(k, [""])[0].strip()

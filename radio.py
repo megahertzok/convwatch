@@ -375,6 +375,18 @@ class Channel:
             AND sig IN ({','.join('?' * len(signaling.LINKED))})""",
                    (call, self.id, src, lo - signaling.LINK_SECONDS, hi, *signaling.LINKED))
 
+    def on_position(self, m):
+        """One position report. A long call or a data channel sends many, and the call's own row shows only the newest."""
+        if m.get("source_id") and m.get("lat") is not None and m.get("lon") is not None:
+            db.execute("INSERT INTO places(at,chan,src,lat,lon) VALUES(?,?,?,?,?)", (int(time.time()), self.id, m["source_id"], m["lat"], m["lon"]))
+
+    def link_places(self, uid, src, start, end, pos):
+        """Tie positions to the call they were sent in, which also decides who may see them."""
+        call = db.execute("SELECT id FROM calls WHERE uid=?", (uid,)).fetchone()["id"]
+        db.execute("UPDATE places SET call_id=? WHERE call_id IS NULL AND chan=? AND src=? AND at BETWEEN ? AND ?", (call, self.id, src, start - 2, end + 5))
+        if pos and not db.execute("SELECT 1 FROM places WHERE call_id=? AND ABS(lat-?)<1e-6 AND ABS(lon-?)<1e-6", (call, pos["lat"], pos["lon"])).fetchone():
+            db.execute("INSERT INTO places(at,chan,src,lat,lon,call_id) VALUES(?,?,?,?,?,?)", (end, self.id, src, pos["lat"], pos["lon"], call))
+
     # ---- decoder events
     def on_event(self, row):
         analog = bool(row.get("analog_mode"))
@@ -409,12 +421,16 @@ class Channel:
                 src=excluded.src,tgt=excluded.tgt,kind=excluded.kind,emergency=excluded.emergency,enc=excluded.enc,
                 alg=excluded.alg,kid=excluded.kid,nac=excluded.nac,freq=excluded.freq,talker=excluded.talker,
                 detail=excluded.detail,proto=excluded.proto,slot=excluded.slot,cc=excluded.cc,tone=excluded.tone,
-                to_radio=excluded.to_radio,lat=excluded.lat,lon=excluded.lon,errs=COALESCE(excluded.errs,errs)""",
+                to_radio=excluded.to_radio,
+                lat=CASE WHEN excluded.lat IS NULL AND excluded.src=src THEN lat ELSE excluded.lat END,
+                lon=CASE WHEN excluded.lat IS NULL AND excluded.src=src THEN lon ELSE excluded.lon END,errs=COALESCE(excluded.errs,errs)""",
                 (uid, start, end, src, tgt, kind, 1 if row.get("emergency") else 0, enc, row.get("enc_alg") if enc else None,
                  row.get("enc_key") if enc else None, code.get(2), self.freq, row.get("alias") or "", detail[:500],
                  "Analog" if analog else "DMR" if dmr else "P25",
                  (row.get("receive_slot") or row["slot"] + 1) if dmr else None, code.get(1), tone_text(row) if analog else None,
                  int(kind == "private"), pos.get("lat"), pos.get("lon"), self.id, round(sum(heard) / len(heard), 2) if heard else None))
+            if src and not analog:
+                self.link_places(uid, src, start, end, pos)
             if row["category"] == 2 and src and not analog and not dmr:
                 self.link_requests(src, start, db.execute("SELECT id FROM calls WHERE uid=?", (uid,)).fetchone()["id"])
         if row["category"] == 2:
@@ -431,6 +447,8 @@ class Channel:
         t = m.get("type")
         if t == "event":
             self.on_event(m["row"])
+        elif t == "position":
+            self.on_position(m)
         elif t == "call":
             now, calls = time.time(), []
             for a in m["slots"]:
@@ -472,7 +490,7 @@ class Channel:
                     f.readline()
                     token = open(self.token).read().strip()
                     for c in ({"id": 1, "cmd": "auth", "params": {"token": token}},
-                              {"id": 2, "cmd": "subscribe", "topics": ["call", "event", "metrics", "quality"]}):
+                              {"id": 2, "cmd": "subscribe", "topics": ["call", "event", "metrics", "quality", "positions"]}):
                         f.write(json.dumps(c).encode() + b"\n")
                     f.flush()
                     for line in f:

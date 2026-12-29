@@ -316,15 +316,15 @@ document.querySelectorAll('.addname').forEach(f => {
 });
 
 // ---- map: the last position of every radio, and the trail of the one you select
-const MAP0 = {trail: 'picked', line: true, move: true, dots: true, times: false, fade: true, tags: true, gap: '15', size: '1'};
+const MAP0 = {trail: 'picked', line: true, flow: !matchMedia('(prefers-reduced-motion:reduce)').matches, dots: true, times: false, fade: true, tags: true, gap: '15', size: '1'};
 let map, dots, focus, picked = '', mo = {...MAP0}, trails = new Map(), rider, riding = 0;
 try { mo = {...MAP0, ...JSON.parse(localStorage.getItem('map') || '{}')}; } catch {}
 const radioKey = c => srcType(c) + c.src;
 function showOnMap(c) { focus = c; picked = radioKey(c); const h = Math.ceil((Date.now() / 1000 - c.start) / 3600), s = $('#map-filters').hours; for (const o of s.options) if (+o.value >= h) { if (+s.value < h) s.value = o.value; break; } location.hash = 'map'; }
-// Positions within about 25 m of each other are one stop, with a first and a last time.
+// Positions within about 10 m of each other are one stop, with a first and a last time.
 function stopsOf(calls) {
   const out = [];
-  for (const c of calls) { const p = out.at(-1); if (p && L.latLng(p.c.lat, p.c.lon).distanceTo([c.lat, c.lon]) < 25) { p.c = {...c, emergency: p.c.emergency || c.emergency}; p.to = c.start; p.n++; } else out.push({c, from: c.start, to: c.start, n: 1}); }
+  for (const c of calls) { const p = out.at(-1); if (p && L.latLng(p.c.lat, p.c.lon).distanceTo([c.lat, c.lon]) < 10) { p.c = {...c, emergency: p.c.emergency || c.emergency}; p.to = c.start; p.n++; p.ids.add(c.id); } else out.push({c, from: c.start, to: c.start, n: 1, ids: new Set([c.id])}); }
   return out;
 }
 const legsOf = stops => { const gap = +mo.gap * 60, legs = [], jumps = []; stops.forEach((s, i) => { if (!i) return void legs.push([s]); if (gap && s.from - stops[i - 1].to > gap) { jumps.push([stops[i - 1], s]); legs.push([s]); } else legs.at(-1).push(s); }); return {legs, jumps}; };
@@ -358,11 +358,12 @@ function drawMap() {
       const old = i => mo.fade ? .25 + .75 * i / (stops.length - 1) : 1;
       if (mo.line) {
         const {legs, jumps} = legsOf(stops); let at = 0;
-        for (const j of jumps) L.polyline(j.map(ll), {color: blue, weight: 2, opacity: .45, dashArray: '1 8', interactive: false}).addTo(dots);
-        for (const leg of legs) { for (let i = 1; i < leg.length; i++) L.polyline([ll(leg[i - 1]), ll(leg[i])], {color: blue, weight: 4, opacity: .25 + .5 * old(at + i), interactive: false}).addTo(dots); if (leg.length > 1 && mo.move) L.polyline(leg.map(ll), {color: '#fff', weight: 2.5, opacity: .95, className: 'flow', interactive: false}).addTo(dots); at += leg.length; }
+        for (const j of jumps) L.polyline(j.map(ll), {color: blue, weight: 3, opacity: .6, dashArray: '2 8', interactive: false}).addTo(dots);
+        for (const leg of legs) { for (let i = 1; i < leg.length; i++) L.polyline([ll(leg[i - 1]), ll(leg[i])], {color: blue, weight: 4, opacity: .25 + .5 * old(at + i), interactive: false}).addTo(dots); at += leg.length; }
+        if (mo.flow) L.polyline(stops.map(ll), {color: '#fff', weight: 2.5, opacity: .95, className: 'flow', interactive: false}).addTo(dots);  // across the breaks too: calls are often far apart
       }
       stops.slice(0, -1).forEach((s, i) => {
-        const hit = focus && focus.id && s.from <= focus.start && s.to >= focus.start; if (!mo.dots && !hit) return;
+        const hit = focus && s.ids.has(focus.id); if (!mo.dots && !hit) return;
         const m = L.circleMarker(ll(s), {radius: 5 * size, color: s.c.emergency ? css('--bad') : blue, weight: 2, opacity: old(i), fillColor: s.c.emergency ? css('--bad') : blue, fillOpacity: .5 * old(i)}).addTo(dots); popup(m, s);
         if (mo.times) m.bindTooltip(new Date(s.to * 1000).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute: '2-digit'}), {permanent: true, direction: 'right', offset: [6, 0], className: 'when'});
         if (hit && mine) target = m;
@@ -378,8 +379,8 @@ function drawMap() {
   if (target) { map.setView(target.getLatLng(), Math.max(map.getZoom(), 15)); target.openPopup(); }
   else if (frame.length && loadMap.view !== view) map.fitBounds(L.latLngBounds(frame.map(c => [c.lat, c.lon])).pad(.2), {maxZoom: 15});
   focus = null; loadMap.view = rows.length ? view : null;
-  const n = picked ? trails.get(picked).length : rows.length;
-  $('#map-note').textContent = n ? `${n} position${n > 1 ? 's' : ''} from ${picked ? label(srcType(trails.get(picked)[0]), trails.get(picked)[0].src) : trails.size + ' radio' + (trails.size > 1 ? 's' : '')}` : 'No positions in this time range.';
+  const n = picked ? trails.get(picked).length : rows.length, still = picked && mo.trail !== 'off' && stopsOf(trails.get(picked)).length < 2;
+  $('#map-note').textContent = n ? `${n} position${n > 1 ? 's' : ''} from ${picked ? label(srcType(trails.get(picked)[0]), trails.get(picked)[0].src) : trails.size + ' radio' + (trails.size > 1 ? 's' : '')}` + (still ? n > 1 ? ', all in the same spot, so there is no trail' : '. A trail needs at least two' : '') : 'No positions in this time range.';
 }
 // Small arrows say which way it went, also in a printout and for people who turned animations off.
 let arrowLayer;
@@ -387,8 +388,9 @@ function arrows() {
   arrowLayer?.remove(); arrowLayer = L.layerGroup(); if (!mo.line || mo.trail === 'off') return;
   for (const [k, calls] of trails) {
     if (mo.trail === 'picked' ? k !== picked : picked && k !== picked) continue;
-    for (const leg of legsOf(stopsOf(calls)).legs) for (let i = 1; i < leg.length; i++) {
-      const a = map.latLngToLayerPoint(ll(leg[i - 1])), b = map.latLngToLayerPoint(ll(leg[i])), long = a.distanceTo(b); if (long < 46) continue;
+    const stops = stopsOf(calls); let gone = 30;  // pixels since the last arrow
+    for (let i = 1; i < stops.length; i++) {
+      const a = map.latLngToLayerPoint(ll(stops[i - 1])), b = map.latLngToLayerPoint(ll(stops[i])), long = a.distanceTo(b); gone += long; if (gone < 60 || long < 12) continue; gone = 0;
       const turn = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI, i_ = el('i'); i_.style.transform = `rotate(${turn}deg)`;
       L.marker(map.layerPointToLatLng(a.add(b).divideBy(2)), {icon: L.divIcon({className: 'arrow', html: i_, iconSize: [14, 14]}), interactive: false, keyboard: false}).addTo(arrowLayer);
     }
@@ -472,7 +474,7 @@ function route() {
     const need = PAGES[a.hash.slice(1)], here = a.hash === '#' + page; a.hidden = !!need && !may(need);
     here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) $('#title').textContent = a.textContent.trim(); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
   });
-  $('#channels').hidden = ['settings', 'playback', 'reports', 'incidents'].includes(page);
+  $('#channels').hidden = ['map', 'settings', 'playback', 'reports', 'incidents'].includes(page);
   openIncident.id = page === 'incidents' && /^\d+$/.test(sub || '') ? +sub : 0;
   if (page === 'settings') openSettings(sub); else guard(refresh)();
 }
