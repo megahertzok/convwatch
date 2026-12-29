@@ -352,7 +352,16 @@ async function loadSignals(more) {
   const rows = await api('signals?' + sq(more ? {before: sigOldest} : {})), body = $('#signals');
   if (!more) { body.replaceChildren(); sigShown = 0; }
   body.append(...rows.map(sigRow)); sigShown += rows.length; if (rows.length) sigOldest = rows.at(-1).id;
+  if (!more) await drawDmr(rows.length);
   $('#sig-more').hidden = rows.length < 100; $('#sigwrap').hidden = !sigShown; $('#sig-empty').hidden = !!sigShown; $('#sig-export').href = 'api/signals.csv?' + sq();
+}
+// An empty list can mean a quiet repeater or a channel that cannot hear DMR signaling at all. Say which.
+async function drawDmr(any) {
+  const f = $('#sig-filters'), box = $('#sig-dmr'), on = f.show.value === 'dmr' || f.show.value === 'signaling' && !any; box.hidden = !on; if (!on) return;
+  const rows = (await api('signals/dmr')).filter(r => !f.chan.value || r.chan === +f.chan.value), chan = f.chan.value && chanOf(+f.chan.value);
+  box.replaceChildren(...rows.map(r => el('p', {textContent: `${chanName(r.chan)}: ` + (r.n ? `${r.n.toLocaleString()} DMR control blocks heard, the last one ${when(r.last)}.` + (r.routine ? ` ${r.routine.toLocaleString()} were repeater housekeeping.` : '')
+    : r.calls ? `DMR calls come in, but ConvWatch has not heard a control block yet.` : 'no DMR heard yet.')})),
+    ...(!rows.length ? [el('p', {textContent: (chan ? chan.name + ' is' : 'No channel is') + (chan ? ' not set to DMR' : ' set to DMR') + ', so no DMR signaling can show. Set the channel type to DMR under Channels.'})] : [el('p', {textContent: 'To test, send a private alert or a radio check from one DMR radio to another. It should show here within a few seconds.'})]));
 }
 $('#sig-filters').oninput = () => { sigShown = 0; clearTimeout(loadSignals.t); loadSignals.t = setTimeout(guard(() => loadSignals()), 250); };
 $('#sig-filters').onsubmit = e => e.preventDefault(); $('#sig-more').onclick = guard(() => loadSignals(true));

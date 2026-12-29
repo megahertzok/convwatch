@@ -322,8 +322,7 @@ class Channel:
     def log_frame(self, m):
         now = time.time()
         with lock:
-            for k in [k for k, v in self.recent.items() if now - v["seen"] > 30]:
-                self.flush(self.recent.pop(k))
+            self.settle(now)
             old = self.recent.get(m["key"])
             if old:  # radios send most things several times
                 old["seen"], old["times"] = now, old["times"] + 1
@@ -340,6 +339,14 @@ class Channel:
             if m["sig"] in signaling.CALL_LOG and self.wanted(m):
                 r["call"] = self.log_signal(m, now, "DMR" if m["kind"] == "CSBK" else "P25")
         live.send({"t": "calls"})
+
+    def settle(self, now):
+        """Write down repeats that came in since the row was last saved, and forget messages that stopped."""
+        for k, r in list(self.recent.items()):
+            if r["seen"] > r["saved"] and now - r["seen"] > 1:
+                self.flush(r)
+            if now - r["seen"] > 30:
+                del self.recent[k]
 
     def flush(self, r):
         r["saved"] = time.time()
@@ -532,6 +539,8 @@ class Channel:
             if not waiting and saved != offset:
                 write_private(self.mark, str(offset))
                 saved = offset
+            with lock:
+                self.settle(time.time() + (60 if last else 0))
             if last:
                 return
             time.sleep(0.5)

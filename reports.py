@@ -20,7 +20,7 @@ def summary(lo, hi, seen="1=1", args=(), undecoded="0", n=None):
         grid[(r["d"] + 6) % 7][r["h"]] = r["n"]
     tgs = q(f"SELECT tgt AS id, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, COUNT(DISTINCT src) AS radios, SUM(enc) AS enc FROM calls WHERE {voice} AND NOT to_radio AND tgt>0 GROUP BY tgt ORDER BY calls DESC LIMIT 15", *a)
     radios = q(f"SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, MAX(start) AS last FROM calls WHERE {voice} AND src>0 GROUP BY src, mdc ORDER BY calls DESC LIMIT 15", *a)
-    first = q(f"SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, MIN(start) AS first FROM calls WHERE start<? AND {seen} AND src>0 AND kind NOT IN ('signal','data','control') GROUP BY src, mdc HAVING first>=? ORDER BY calls DESC LIMIT 30", hi, *args, lo)
+    first = q(f"SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, MIN(start) AS first FROM calls WHERE start<? AND {seen} AND src>0 AND kind NOT IN ('signal','data','control') AND NOT {alerts.unlisted()} GROUP BY src, mdc HAVING first>=? ORDER BY calls DESC LIMIT 30", hi, *args, lo)
     card = q(f"""SELECT src AS id, proto='Analog' AS mdc, COUNT(*) AS calls, COALESCE(SUM(ms),0) AS ms, MAX(ms) AS longest,
         SUM(ms>0 AND ms<{KERCHUNK}) AS kerchunks, SUM(emergency) AS emergencies, SUM(COALESCE(flags,'')!='') AS flagged, AVG(errs) AS errs
         FROM calls WHERE {voice} AND src>0 GROUP BY src, mdc ORDER BY calls DESC LIMIT 40""", *a)

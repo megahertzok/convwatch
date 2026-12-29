@@ -88,24 +88,24 @@ async function drawWatch() {
   $('#watch-list').replaceChildren(...S.channels.map(c => {
     const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = c.mode !== 'analog', f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
     const enc = el('select', {}, ...encOptions()); if (![...enc.options].some(o => o.value === w.enc)) enc.append(opt(w.enc, 'Must be encrypted with key ' + w.enc.slice(4))); enc.value = w.enc;
-    const tick = (on, t) => { const i = el('input', {type: 'checkbox', checked: on}); return [i, el('label', {className: 'check'}, i, ' ' + t)]; }, [unk, unkL] = tick(w.unknown, 'Flag unknown radios'), [txt, txtL] = tick(w.text, 'Make transcripts'), [rec, recL] = tick(w.recap, 'Recap with Claude'), cl = last.claude.on;
+    const tick = (on, t) => { const i = el('input', {type: 'checkbox', checked: on}); return [i, el('label', {className: 'check'}, i, ' ' + t)]; }, [unk, unkL] = tick(w.unknown, 'Flag unknown radios'), [skip, skipL] = tick(w.skip, 'Keep new radio IDs off the Radios list'), [txt, txtL] = tick(w.text, 'Make transcripts'), [rec, recL] = tick(w.recap, 'Recap with Claude'), cl = last.claude.on;
     function row(id, r = {}) {
       const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return s; };
       const known = heard.find(t => String(t.id) === String(id)) || names.tg[id], pick = el('select', {}, ...(id && !known ? [opt(id, id)] : []), opt('', 'Choose a talkgroup'), ...[...new Set([...heard.map(t => t.id), ...Object.keys(names.tg).map(Number)])].sort((a, b) => a - b).map(t => opt(t, names.tg[t] ? `${names.tg[t]} (${t})` : t)), opt('other', 'Another ID'));
-      const own = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), e = el('select', {}, opt('same', 'Same'), ...encOptions()), u = three(r.unknown), t = three(r.text), c2 = three(r.recap), rm = el('button', {type: 'button', textContent: 'Remove'});
+      const own = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), e = el('select', {}, opt('same', 'Same'), ...encOptions()), u = three(r.unknown), sk = three(r.skip), t = three(r.text), c2 = three(r.recap), rm = el('button', {type: 'button', textContent: 'Remove'});
       if (r.enc != null && ![...e.options].some(o => o.value === r.enc)) e.append(opt(r.enc, 'Must be encrypted with key ' + r.enc.slice(4)));
       pick.value = id || ''; e.value = r.enc ?? 'same'; pick.onchange = () => { own.hidden = pick.value !== 'other'; if (!own.hidden) own.focus(); };
-      const box = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, own), el('label', {}, 'Encryption', e), el('label', {}, 'Flag unknown radios', u), el('label', {}, 'Transcripts', t), ...(cl ? [el('label', {}, 'Recap with Claude', c2)] : []), rm); rm.onclick = () => { box.remove(); drawWatch.dirty = true; };
-      box.value = () => { const i = pick.value === 'other' ? own.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, {...(e.value === 'same' ? {} : {enc: e.value}), ...(u.value ? {unknown: u.value === '1'} : {}), ...(t.value ? {text: t.value === '1'} : {}), ...(c2.value ? {recap: c2.value === '1'} : {})}]; };
+      const box = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, own), el('label', {}, 'Encryption', e), el('label', {}, 'Flag unknown radios', u), el('label', {}, 'Keep IDs off the list', sk), el('label', {}, 'Transcripts', t), ...(cl ? [el('label', {}, 'Recap with Claude', c2)] : []), rm); rm.onclick = () => { box.remove(); drawWatch.dirty = true; };
+      box.value = () => { const i = pick.value === 'other' ? own.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, {...(e.value === 'same' ? {} : {enc: e.value}), ...(u.value ? {unknown: u.value === '1'} : {}), ...(sk.value ? {skip: sk.value === '1'} : {}), ...(t.value ? {text: t.value === '1'} : {}), ...(c2.value ? {recap: c2.value === '1'} : {})}]; };
       return box;
     }
     const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); drawWatch.dirty = true; };
     rows.append(...Object.entries(w.tgs).map(([i, r]) => row(i, r)));
     const quiet = el('input', {type: 'number', min: 0, max: 720, step: 0.25, value: w.quiet || '', placeholder: 'Off'});
-    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, txtL, ...(cl ? [recL] : []), el('label', {}, 'Alert after hours of silence', quiet)),
+    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, skipL, txtL, ...(cl ? [recL] : []), el('label', {}, 'Alert after hours of silence', quiet)),
       ...(voice ? [el('p', {className: 'hint', textContent: 'Talkgroups that should be treated differently. Same means the same as the channel.'}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
     f.oninput = () => drawWatch.dirty = true;
-    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, text: txt.checked, recap: rec.checked, quiet: quiet.value || 0, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
+    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, skip: skip.checked, text: txt.checked, recap: rec.checked, quiet: quiet.value || 0, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
     return f;
   }), ...(S.channels.length ? [] : [el('p', {className: 'hint', textContent: 'Add a channel first.'})]));
 }

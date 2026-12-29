@@ -370,6 +370,8 @@ CREATE TABLE IF NOT EXISTS frames(
   nac INTEGER, crc INTEGER DEFAULT 1, src INTEGER DEFAULT 0, tgt INTEGER DEFAULT 0, to_radio INTEGER DEFAULT 0,
   sig TEXT, title TEXT, raw TEXT, call_id INTEGER);
 CREATE INDEX IF NOT EXISTS frames_at ON frames(at);
+-- Radio IDs someone took off the list. Calls up to "until" no longer put them on it.
+CREATE TABLE IF NOT EXISTS dropped(type TEXT, id INTEGER, until INTEGER, PRIMARY KEY(type, id));
 -- What was said. A row without text is waiting its turn.
 CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text TEXT, words TEXT);
 """)
@@ -418,11 +420,12 @@ move_unrecognized()
 
 
 def decode_again():
-    """DMR control blocks logged before ConvWatch knew them. The raw bytes were kept, so they can be read now."""
-    for r in q("SELECT id,raw FROM frames WHERE kind='CSBK' AND sig='other'"):
-        if re.fullmatch(r"[0-9A-F]{20}", r["raw"] or ""):
-            d = signaling.describe_csbk(bytes.fromhex(r["raw"]))
-            if d["sig"] != "other":
+    """Signaling logged before ConvWatch knew it. The raw bytes were kept, so it can be read now."""
+    size = {"CSBK": 20, "TSBK": 24, "LC": 18}
+    for r in q("SELECT id,kind,raw,slot FROM frames WHERE kind IN ('CSBK','TSBK','LC') AND sig='other' AND crc"):
+        if re.fullmatch(r"[0-9A-F]{%d}" % size[r["kind"]], r["raw"] or ""):
+            d = signaling.decode(f"CW-CSBK {r['slot'] or 1} {r['raw']}" if r["kind"] == "CSBK" else f"CW-{r['kind']} {r['raw']}")
+            if d and d["sig"] != "other":
                 q("UPDATE frames SET sig=?,title=?,src=?,tgt=?,to_radio=? WHERE id=?", d["sig"], d["title"], d["src"], d["tgt"], int(d["to_radio"]), r["id"])
 
 

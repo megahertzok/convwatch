@@ -239,6 +239,9 @@ and shows a red banner until someone clears it. Radios repeat these bursts, so o
 Status messages, call alerts, radio checks and inhibits are logged too. Everything else a radio sends goes to the signaling log under Settings, Logs: affiliations, registrations, data packets,
 encryption sync, voice link control and anything unrecognized, all with raw hex. Nothing in that log counts as a call.
 
+DMR signaling only shows on a channel whose type is DMR, or P25 and DMR. A P25 channel ignores it. Plain DMR catches short
+bursts more reliably than the combined type.
+
 A few labels there come from watching real radios instead of a published document. Those show how sure they are and why.
 They are defined together at the top of `signaling.py`.
 
@@ -248,6 +251,12 @@ The Playback page lays recordings out on a timeline, one row per talkgroup. Sele
 and it plays one transmission after another. Skip the silence or keep the pauses, change the speed, or let it keep going as
 new calls come in. Download one transmission, a conversation, or everything shown as a single file.
 From any single recording, **Play on from here** opens the same view at that call.
+
+**Manage recordings** on the Calls page downloads or deletes many at once: all of them, or only a channel, talkgroup, radio or
+time range. Starred recordings and recordings in an incident are never deleted this way. Only administrators can delete.
+
+On the Radios page you can remove IDs you do not care about. They come back when heard again unless you say otherwise, and
+**Show: Removed** puts them back.
 
 To follow one talkgroup without leaving the Calls page, turn on **Keep playing the talkgroup** there. When a recording ends, the next
 one on the same channel and talkgroup plays, until there are no more.
@@ -352,6 +361,8 @@ Under Settings, Watch and transcripts, each channel has its own rules, and any t
 
 - **Encryption watchdog:** calls must be encrypted, encrypted with one certain key, or clear. Leave it off where it does not matter.
 - **Unknown radios:** flags radios that have no name yet. Name one and its flags go away.
+- **Keep new radio IDs off the Radios list:** for a linked ham repeater, where IDs from all over the world pop in. The calls still
+  show who talked, and a radio you name is always listed.
 
 **Keywords** apply wherever transcripts are on. Calls are flagged when one is said. An alert carries the keyword and who said it, not
 the rest of the transcript. The computer mishears words, so expect misses and false alarms.

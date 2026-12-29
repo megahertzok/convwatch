@@ -14,7 +14,7 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit(at);""")
 LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
           "log_days": "days to keep the call log", "signal_days": "days to keep the signaling log", "auto_update": "nightly updates", "frequency_mhz": "frequency",
           "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "codes": "radio codes", "encrypted": "include encrypted calls",
-          "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "quiet": "hours of silence", "named_tones": "only named tones", "tone_words": "words after tones", "days": "days", "from": "from hour", "to": "to hour", "chans": "channels", "on": "turned on"}
+          "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "skip": "leave radio IDs off the list", "quiet": "hours of silence", "named_tones": "only named tones", "tone_words": "words after tones", "days": "days", "from": "from hour", "to": "to hour", "chans": "channels", "on": "turned on"}
 HIDDEN = {"next_channel", "scan_ok"}
 
 
@@ -107,6 +107,7 @@ def told(path, b, people):
     return {
         "names/import": lambda: "Imported names from a file", "alarm/clear": lambda: "Cleared the emergency alarms",
         "keep": lambda: f"{'Kept' if b.get('on') else 'Stopped keeping'} {count(len(b.get('ids') or []), 'recording')} forever",
+        "radios/remove": lambda: ("Put back " if b.get("back") else "Removed ") + count(len(b.get("ids") or []), "radio ID") + (" for good" if b.get("forever") else ""),
         "calls/delete": lambda: f"Deleted the call from {call(b.get('id'))}", "restart": lambda: "Restarted the decoders",
         "codes/new": lambda: f"Made an access code for {who(b.get('user'))}", "codes/cancel": lambda: f"Cancelled the access code of {who(b.get('user'))}",
         "passkeys/link": lambda: f"Made a passkey link for {who(b.get('user')) if b.get('user') else 'themselves'}",

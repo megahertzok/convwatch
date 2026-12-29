@@ -97,6 +97,47 @@ class Signaling(unittest.TestCase):
         self.assertEqual(signaling.describe_mdc({"op": 0, "arg": 128, "unit": 0x1234})["sig"], "emergency")
 
 
+class Dvrs(unittest.TestCase):
+    """Captured from XTL and XTS radios on a conventional repeater."""
+
+    def test_registration_with_its_crc(self):
+        raw = "A89000000000" + "0100BC50" + "F3E0"
+        crc = 0
+        for bit in (b >> k & 1 for b in bytes.fromhex(raw)[:10] for k in range(7, -1, -1)):
+            crc = (crc << 1 & 0xFFFF) ^ (0x1021 if crc >> 15 ^ bit else 0)
+        self.assertEqual(crc ^ 0xFFFF, 0xF3E0)
+        m = signaling.decode("CW-TSBK " + raw)
+        self.assertEqual((m["sig"], m["src"], m["tgt"]), ("dvrs_register", 48208, 0))
+        self.assertNotEqual(signaling.decode("CW-TSBK " + raw, conventional=False)["sig"], "dvrs_register")
+
+    def test_grant(self):
+        for raw, who in (("0F90100000F000BC50", 48208), ("0F90100000D000BC4F", 48207)):
+            m = signaling.decode("CW-LC " + raw)
+            self.assertEqual((m["sig"], m["src"], m["raw"]), ("dvrs_grant", who, raw))
+        self.assertNotIn("dvrs_grant", signaling.CALL_LOG)
+
+    def test_the_standard_end_of_call_is_not_one(self):
+        self.assertEqual(signaling.decode("CW-LC 0F0000000000000000")["title"], "Call ended")
+
+    def test_older_rows_are_relabeled(self):
+        self.addCleanup(core.q, "DELETE FROM frames WHERE chan=77")
+        for kind, raw in (("TSBK", "A890000000000100BC50F3E0"), ("LC", "0F90100000F000BC50"), ("LC", "0F9010")):
+            core.q("INSERT INTO frames(at,last,chan,kind,sig,title,raw) VALUES(1,1,77,?,'other','Unrecognized',?)", kind, raw)
+        core.decode_again()
+        self.assertEqual([r["sig"] for r in core.q("SELECT sig FROM frames WHERE chan=77 ORDER BY id")], ["dvrs_register", "dvrs_grant", "other"])
+
+
+class Repeats(unittest.TestCase):
+    def test_every_repeat_is_counted_once_it_stops(self):
+        self.addCleanup(core.q, "DELETE FROM frames WHERE chan=77")
+        self.addCleanup(core.q, "DELETE FROM calls WHERE chan=77")
+        ch = radio.Channel({**core.CHANNEL, "id": 77, "name": "Test", "frequency_mhz": 453.125}, dict(core.RECEIVER), 0, False)
+        for _ in range(3):
+            ch.on_line("CW-CSBK 1 9F1000000007D20007D1")
+        ch.settle(time.time() + 2)
+        self.assertEqual([r["times"] for r in core.q("SELECT times FROM frames WHERE chan=77")], [3])
+
+
 class Dmr(unittest.TestCase):
     def test_private_alert_and_its_answer(self):
         a = signaling.decode("CW-CSBK 1 9F1000000007D20007D1")

@@ -417,13 +417,25 @@ def telegram_chats(token, pid=None):
 
 
 # ---------------------------------------------------------------- what each channel and talkgroup should do
-WATCH = {"enc": "", "unknown": False, "text": False, "recap": False, "quiet": 0}
+WATCH = {"enc": "", "unknown": False, "text": False, "recap": False, "skip": False, "quiet": 0}
 
 
 def rule(chan, tgt=None):
     """A talkgroup's own rule where it has one, else its channel's."""
     w = settings["watch"].get(str(chan)) or {}
     return {**WATCH, **{k: v for k, v in w.items() if k in WATCH}, **(w.get("tgs", {}).get(str(tgt)) or {} if tgt else {})}
+
+
+def unlisted():
+    """SQL for calls whose radio IDs should not be added to the list of radios. Built from whole numbers only."""
+    out = []
+    for chan, w in settings["watch"].items():
+        own = lambda on: ",".join(str(int(t)) for t, r in w.get("tgs", {}).items() if r.get("skip") is on)
+        if w.get("skip"):
+            out.append(f"(chan={int(chan)} AND (to_radio OR tgt NOT IN ({own(False)})))")
+        elif own(True):
+            out.append(f"(chan={int(chan)} AND NOT to_radio AND tgt IN ({own(True)}))")
+    return "(" + (" OR ".join(out) or "0") + ")"
 
 
 def clean_watch(b):

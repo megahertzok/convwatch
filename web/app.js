@@ -280,19 +280,21 @@ const keyText = k => k ? k.split(',').map(Number).sort((a, b) => a - b).map(n =>
 
 // ---- radios and talkgroups
 async function loadNames(kind) {
-  const type = kind === 'radios' ? 'radio' : 'tg', rows = await api(kind), body = $('#' + kind);
-  if (body.contains(document.activeElement)) return;
+  const type = kind === 'radios' ? 'radio' : 'tg', body = $('#' + kind), gone = type === 'radio' && $('#radio-tools').show.value === 'removed';
+  let rows = await api(kind + (gone ? '?show=removed' : '')); if (type === 'radio') { rows = radioFilter(rows); drawPicked(); }
+  if (body.contains(document.activeElement) && document.activeElement.type !== 'checkbox') return;
   const cell = (l, v) => { const t = el('td', {textContent: v}); t.dataset.l = l; return t; };
   body.replaceChildren(...rows.map(r => {
     const i = el('input', {value: names[r.type][r.id] || '', maxLength: 60, placeholder: r.talker || 'Add a name', disabled: !may('names')});
     i.setAttribute('aria-label', 'Name for ' + showId(r.type, r.id));
     i.onkeydown = e => { if (e.key === 'Enter') i.blur(); };
     i.onchange = guard(async () => { await api('name', {type: r.type, id: r.id, name: i.value}); names[r.type][r.id] = i.value.trim(); drawChannels(); toast('Name saved'); });
-    const b = el('button', {textContent: 'Show calls'}), show = el('td', {}, b); b.disabled = !r.last;
+    const b = el('button', {textContent: 'Show calls'}), show = el('td', {}, b), id = showId(r.type, r.id) + (r.type === 'mdc' ? ' (MDC)' : ''); b.disabled = !r.last;
     b.onclick = guard(() => showCalls(r.type, r.id));
-    return el('tr', {}, el('td', {textContent: showId(r.type, r.id) + (r.type === 'mdc' ? ' (MDC)' : '')}), el('td', {}, i), cell('Calls', r.calls), cell('Airtime', air(r.ms)), ...(type === 'tg' ? [cell('Radios', r.radios || 0), cell('Encryption', keyText(r.keys))] : []), cell('Last', r.last ? when(r.last) : 'Never'), ...(type === 'radio' ? [cell('First', r.first ? when(r.first) : '')] : []), show);
+    return el('tr', {}, type === 'radio' && may('names') ? el('td', {}, el('label', {className: 'pick'}, pickBox(r), id, ...(r.forever ? [el('small', {textContent: 'for good'})] : []))) : el('td', {textContent: id}), el('td', {}, i), cell('Calls', r.calls), cell('Airtime', air(r.ms)), ...(type === 'tg' ? [cell('Radios', r.radios || 0), cell('Encryption', keyText(r.keys))] : []), cell('Last', r.last ? when(r.last) : 'Never'), ...(type === 'radio' ? [cell('First', r.first ? when(r.first) : '')] : []), show);
   }));
-  $('#' + kind + '-empty').hidden = rows.length > 0;
+  const none = $('#' + kind + '-empty'); none.hidden = rows.length > 0;
+  if (type === 'radio') none.textContent = gone ? 'No radio IDs have been removed.' : $('#radio-tools').find.value || $('#radio-tools').show.value ? 'No radios match.' : 'No radio IDs heard or named yet.';
 }
 async function refresh() {
   if (page === 'calls') await Promise.all([loadCalls(), loadStats(), loadTalkgroupList()]);

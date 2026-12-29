@@ -56,6 +56,7 @@
         </select></label>
         <label>Sort by <select name="sort"><option value="newest">Newest first</option><option value="talkgroup">Talkgroup</option><option value="radio">Radio</option><option value="longest">Longest first</option></select></label>
         <label class="check" data-need="recordings" title="After a recording ends, play the next one on the same talkgroup, and so on."><input type="checkbox" id="chain"> Keep playing the talkgroup</label>
+        <button type="button" id="rec-open" data-need="recordings"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Manage recordings</button>
         <a id="export" class="btn" href="api/calls.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export CSV</a>
       </form>
       <div class="scroll"><table class="calls"><thead><tr><th>Time</th><th>Radio</th><th>To</th><th>Type</th><th>Length</th><th>Recording</th></tr></thead><tbody id="calls"></tbody></table></div>
@@ -89,7 +90,9 @@
         <label>Name <input name="name" maxlength="60" placeholder="Engine 1" required autocomplete="off"></label><button class="primary">Save name</button>
         <div class="io"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" accept=".csv,.txt,text/csv"></label><a class="btn" href="api/names.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export names</a></div>
         <p class="hint">Names replace the radio ID everywhere in ConvWatch. To import many, use a file with one ID,name pair per line.</p><p class="err" role="alert"></p></form>
-      
+      <form class="filters" id="radio-tools"><label>Find <input name="find" placeholder="ID or name" autocomplete="off"></label>
+        <label>Show <select name="show"><option value="">All radios</option><option value="unnamed">Without a name</option><option value="removed" data-need="names">Removed</option></select></label>
+        <div class="picks" data-need="names"><label class="check"><input type="checkbox" id="radio-all"> Select all shown</label><button type="button" id="radio-remove" disabled>Remove</button></div></form>
       <div class="scroll"><table><thead><tr><th>Radio ID</th><th>Name</th><th>Calls</th><th>Airtime</th><th>Last heard</th><th>First heard</th><th></th></tr></thead><tbody id="radios"></tbody></table></div>
       <p id="radios-empty" class="empty" hidden>No radio IDs heard or named yet.</p>
     </section>
@@ -181,6 +184,7 @@
         <div class="card"><h2>Watch and transcripts</h2>
           <ul class="tips"><li>The encryption watchdog flags calls that break the rule you set, such as a radio talking in the clear on an encrypted talkgroup.</li>
           <li>An unknown radio is one without a name under Radios. Name it and the flag goes away.</li>
+          <li>Hearing radios from all over the world, such as on a linked ham repeater? Tick "Keep new radio IDs off the Radios list". The calls still show who talked, and a radio you name is listed.</li>
           <li>The silence alarm tells you when nothing at all was heard on a channel for that long. Tick "A channel has gone silent" for a destination under Alerts.</li>
           <li>Transcripts are written on this computer. Audio is never sent out. Expect mistakes, and never rely on one for anything that matters.</li></ul>
           <p class="hint">Flags show in the call list and in Reports. To be told right away, add a destination under Alerts.</p></div>
@@ -310,8 +314,9 @@
       <section data-cat="logs" data-title="Logs" data-icon="list" data-perm="expert" hidden>
         <div class="card"><div class="head"><h2>Signaling log</h2><a class="btn" id="sig-export" href="api/signals.csv"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Export CSV</a></div>
           <p class="hint">Everything the radios send besides voice, including messages ConvWatch cannot explain. Nothing here counts as a call.</p>
-          <form class="filters" id="sig-filters"><label>Show <select name="show"><option value="signaling">Signaling</option><option value="">Everything, with voice frames</option><option value="dmr">DMR control blocks</option><option value="affiliation">Affiliations and registrations</option><option value="data">Data and location</option><option value="talk_permit">Talk permit requests</option><option value="crypto">Encryption sync</option><option value="voice">Voice link control</option><option value="unknown">Unrecognized</option><option value="damaged">Damaged</option></select></label>
+          <form class="filters" id="sig-filters"><label>Show <select name="show"><option value="signaling">Signaling</option><option value="">Everything, with voice frames</option><option value="dmr">DMR control blocks</option><option value="affiliation">Affiliations and registrations</option><option value="data">Data and location</option><option value="talk_permit">Talk permit requests</option><option value="dvrs">DVRS registrations and grants</option><option value="crypto">Encryption sync</option><option value="voice">Voice link control</option><option value="unknown">Unrecognized</option><option value="damaged">Damaged</option></select></label>
           <label class="many">Channel <select name="chan" class="f-chan"></select></label><label>Radio ID <input name="radio" inputmode="numeric" autocomplete="off"></label></form>
+          <div id="sig-dmr" class="hint" hidden></div>
           <div class="keytable" id="sigwrap"><table class="sig"><thead><tr><th>Time</th><th>Message</th><th>From</th><th>To</th><th>Details</th></tr></thead><tbody id="signals"></tbody></table></div>
           <p id="sig-empty" class="empty" hidden>Nothing logged for this view yet.</p><button type="button" id="sig-more" hidden>Show older</button></div>
         <div class="card" data-admin><h2>Decoder log</h2><p class="hint">Plain text from the decoder, for troubleshooting.</p><div class="row"><label class="many inline">Channel <select id="log-chan" class="f-chan" data-every></select></label><button type="button" id="showlog">Load log</button></div>
@@ -380,6 +385,17 @@
   <dialog id="pause-dialog"><form><h2></h2><p class="hint">Nothing on this channel is heard or recorded while it is paused. Its settings and past calls stay.</p>
     <label>Pause for <select name="minutes"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="240">4 hours</option><option value="720">12 hours</option><option value="-1">Until I resume it</option></select></label>
     <p class="err" role="alert"></p><div class="row"><button class="primary">Pause channel</button><button type="button" class="cancel">Cancel</button></div></form></dialog>
+  <dialog id="drop-dialog"><form><h2></h2><p class="hint">Takes the ID and its name off the Radios list. Past calls stay in the log. It comes back the next time it is heard, unless you tick the first box.</p>
+    <label class="check"><input type="checkbox" name="forever"> Keep it off the list even when it is heard again</label>
+    <label class="check"><input type="checkbox" name="calls"> Also delete its calls and recordings</label>
+    <p class="err" role="alert"></p><div class="row"><button class="primary">Remove</button><button type="button" class="cancel">Cancel</button></div></form></dialog>
+  <dialog id="rec-dialog" class="big"><form autocomplete="off"><h2>Manage recordings</h2><p class="hint">Choose which recordings. Leave everything as it is for all of them.</p>
+    <div class="grid"><label class="many">Channel <select name="chan" class="f-chan"></select></label><label>Talkgroup <select name="tg" class="f-tg"><option value="">All talkgroups</option></select></label>
+    <label>Sent by radio <input name="radio" placeholder="ID or full name" autocomplete="off"></label><label>From <input type="datetime-local" name="from"></label><label>To <input type="datetime-local" name="to"></label></div>
+    <div id="rec-sum" aria-live="polite"></div>
+    <label class="check" data-boss><input type="checkbox" id="rec-log"> When deleting, remove the calls from the log too</label>
+    <p class="hint">The download is a zip with a folder for each channel and day, and a spreadsheet of the calls.</p>
+    <p class="err" role="alert"></p><div class="row"><a class="btn primary" id="rec-down" download><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>Download zip</a><button type="button" id="rec-delete" class="danger" data-boss>Delete</button><button type="button" id="rec-close">Close</button></div></form></dialog>
   <dialog id="recv-dialog" class="big"><form autocomplete="off"><h2></h2>
     <label>Type <select name="source"><option value="rtl">RTL-SDR dongle</option><option value="mmdvm">MMDVM board or hat</option></select></label>
     <div class="grid" data-source="rtl"><label>Dongle number or serial <input name="device"></label>
@@ -444,5 +460,6 @@
 <script src="settings.js"></script>
 <script src="extras.js"></script>
 <script src="incidents.js"></script>
+<script src="bulk.js"></script>
 </body>
 </html>

@@ -15,10 +15,17 @@ OBSERVED = {
         "basis": "Matched to real radio traffic, not published documentation.",
     },
     **{sig: {"label": label, "confidence": "high", "basis": "Matched to real radio traffic, not published documentation."}
-       for sig, label in (("monitor", "Remote monitor"), ("disable", "Radio disable"), ("enable", "Radio enable"))},
+       for sig, label in (("dvrs_register", "DVRS registration request (Motorola)"), ("monitor", "Remote monitor"), ("disable", "Radio disable"), ("enable", "Radio enable"))},
+    # On the air this looked like the answer to a DVRS registration. Open source decoders read the same bytes as a radio
+    # finishing its transmission. When a voice call follows it, the signaling log says so, which points to a grant.
+    "dvrs_grant": {
+        "label": "DVRS grant or end of transmission (Motorola)",
+        "confidence": "low",
+        "basis": "Seen on real radio traffic. Other decoders read it as a radio finishing. A call right after it points to a grant.",
+    },
 }
-LINK_SECONDS = 2.0  # a talk permit request is tied to a call from the same radio that starts this soon after it
-LINKED = ("talk_permit",)
+LINK_SECONDS = 2.0  # a request to talk is tied to a call from the same radio that starts this soon after it
+LINKED = ("talk_permit", "dvrs_register", "dvrs_grant")
 CALL_LOG = ("emergency", "status", "message", "page", "ack", "function", "monitor", "disable", "enable")
 
 FUNCTIONS = {0x0000: "Radio check", 0x007D: "Radio detach", 0x007E: "Radio enable", 0x007F: "Radio inhibit"}
@@ -101,6 +108,10 @@ def describe_tsbk(op, mfid, data, conventional=True, protected=False):
             # OBSERVED. Bytes 5 to 7 are the radio that sent it. Bytes 0 to 4 (seen: 44 00 04 00 02) are not understood,
             # so they stay raw and nothing in them is called a talkgroup. Either direction is accepted.
             return message("talk_permit", OBSERVED["talk_permit"]["label"], b)
+        if op == 0x28:
+            # XTL and XTS radios set up for DVRS ask for a talk permit tone this way on a conventional repeater. Seen:
+            # 00 00 00 00 01, then the radio's ID. The five bytes before the ID are not understood, so nothing in them is named.
+            return message("dvrs_register", OBSERVED["dvrs_register"]["label"], b)
     return message("other", f"Unrecognized {maker} signaling, opcode {op:02X}")
 
 
@@ -113,6 +124,8 @@ def describe_lc(d):
     if not standard:
         if d[1] == 0x90 and op == 0x0A:
             return message("emergency", "Emergency alarm", b, a & 0xFFFF)
+        if d[1] == 0x90 and op == 0x0F:  # seen: 10 00 00 F0 or D0, then the radio's ID
+            return message("dvrs_grant", OBSERVED["dvrs_grant"]["label"], b)
         if d[1] == 0x90 and op == 0x06:
             return message("location", "Motorola location")
         if d[1] == 0x90 and op in (0x15, 0x17):

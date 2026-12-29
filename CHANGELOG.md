@@ -2,6 +2,16 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.12 (2026-12-28)
+
+- New: remove radio IDs from the Radios page, one or many at a time. Each can come back when heard again or stay off for good, and can be put back.
+- New: keep new radio IDs off the Radios list, per channel or talkgroup, for places like linked ham repeaters. Calls still show who talked. Under Settings, Watch and transcripts.
+- New: Manage recordings on the Calls page. Download or delete all recordings, or only those of a channel, talkgroup, radio or time. Starred recordings and incidents are never deleted this way.
+- New: Motorola DVRS registration requests and grants are named in the signaling log. The grant is marked low confidence, because other decoders read the same message as a radio finishing.
+- New: the signaling log says how much DMR signaling each DMR channel has heard, or that no channel is set to DMR.
+- Changed: every page now reaches the bottom of the browser window.
+- Fixed: a radio alert sent several times in a row could be logged as sent once.
+
 ## 1.11 (2026-12-28)
 
 - New: transcripts can be written by a faster computer at home. Run `helper-install.sh` on it and pair it under Settings, Watch and transcripts. Free, and nothing goes to the internet.

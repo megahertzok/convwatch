@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, core, hardware, health, incidents, mmdvm, mqtt, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
+import alerts, audit, backup, bulk, core, hardware, health, incidents, mmdvm, mqtt, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -368,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
 
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
-              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/bulk.js": ("bulk.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
               "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
@@ -376,8 +376,9 @@ class Handler(BaseHTTPRequestHandler):
            "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcripts": ("recordings", "transcript_status"),
            "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
            "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
-           "/api/signals": ("expert", "signals"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
-           "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware")}
+           "/api/signals": ("expert", "signals"), "/api/signals/dmr": ("expert", "signal_sources"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
+           "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware"),
+           "/api/recordings": ("recordings", "bulk_count"), "/api/recordings.zip": ("recordings", "bulk_zip")}
     POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
             "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"),
@@ -392,6 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
             "/api/channels": ("admin", "save_channel"), "/api/channels/remove": ("admin", "remove_channel"), "/api/channels/pause": ("admin", "pause_channel"),
             "/api/receivers": ("admin", "save_receiver"), "/api/receivers/remove": ("admin", "remove_receiver"),
+            "/api/radios/remove": ("names", "radios_remove"), "/api/recordings/delete": ("admin", "bulk_delete"),
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
             "/api/codes/new": ("admin", "code_new"), "/api/codes/cancel": ("admin", "code_cancel"),
             "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/keys/import": ("admin", "keys_import"), "/api/admin": ("admin", "admin"),
@@ -687,7 +689,62 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(f, self.wfile)
 
-    def radios(self, _):
+    # ---- many recordings at once
+    def bulk_count(self, a):
+        try:
+            self.reply(bulk.count({k: v[0] for k, v in a.items()}, self.role))
+        except Bad as e:
+            self.reply({"error": str(e)}, code=400)
+
+    def bulk_zip(self, a):
+        """Sent in chunks while it is made. If something breaks, the browser sees a failed download, not a short file."""
+        f = {k: v[0] for k, v in a.items()}
+        try:
+            w, args = bulk.choose(f, self.role)
+        except Bad as e:
+            return self.reply({"error": str(e)}, code=400)
+        if not q(f"SELECT 1 FROM calls WHERE wav IS NOT NULL AND {w} LIMIT 1", *args):
+            return self.reply({"error": "There are no recordings to download."}, code=404)
+        self.send_response(200)
+        for k, v in (("Content-Type", "application/zip"), ("Transfer-Encoding", "chunked"),
+                     ("Content-Disposition", time.strftime('attachment; filename="ConvWatch recordings %Y-%m-%d %H%M.zip"'))):
+            self.send_header(k, v)
+        self.common()
+        self.end_headers()
+        self.close_connection = True
+
+        def send(data):
+            if data:
+                self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+        n = bulk.package(send, f, self.role, shown_names(self.role), self.safe)
+        self.wfile.write(b"0\r\n\r\n")
+        self.note(f"Downloaded {n} recordings as a zip")
+
+    def bulk_delete(self, b):
+        gone = bulk.delete(b.get("filter") or {}, self.role, bool(b.get("log")))
+        self.note(f"Deleted {gone['recordings']} recordings" + (f" and {gone['calls']} calls from the log" if b.get("log") else ""))
+        live.send({"t": "calls"})
+        self.reply(gone)
+
+    def radios_remove(self, b):
+        ids = sorted({int(i) for i in (b.get("ids") or [])[:20000] if str(i).isdigit() and 0 < int(i) <= 0xFFFFFF})
+        if not ids:
+            raise Bad("Choose a radio first.")
+        if b.get("back"):
+            bulk.undrop(b.get("type"), ids)
+        else:
+            bulk.drop(b.get("type"), ids, bool(b.get("forever")))
+        self.reply({"ok": True})
+
+    def radios(self, a):
+        if a.get("show", [""])[0] == "removed":
+            n = shown_names(self.role)
+            if users.limited(self.role) or self.role["channels"] is not None:
+                return self.reply([])
+            return self.reply([{"type": r["type"], "id": r["id"], "forever": r["until"] >= 2 ** 52, "calls": r["calls"], "ms": r["ms"], "first": r["first"], "last": r["last"], "talker": r["talker"] or ""}
+                               for r in q("""SELECT d.*, COUNT(c.id) AS calls, COALESCE(SUM(c.ms),0) AS ms, MIN(c.start) AS first, MAX(c.start) AS last, MAX(c.talker) AS talker FROM dropped d
+                               LEFT JOIN calls c ON c.src=d.id AND (c.proto='Analog')=(d.type='mdc') AND c.kind!='signal' GROUP BY d.type,d.id HAVING last IS NULL OR last<=d.until ORDER BY d.id""")
+                               if r["id"] not in n[r["type"]]])
         self.reply(self.ids("radio", "src", "AND proto!='Analog'") + self.ids("mdc", "src", "AND proto='Analog'"))
 
     def talkgroups(self, _):
@@ -698,9 +755,11 @@ class Handler(BaseHTTPRequestHandler):
         w, args = users.visible(self.role)
         named = f"UNION SELECT id FROM {NAME_TYPES[kind]} WHERE type='{kind}'" if not users.limited(self.role) and self.role["channels"] is None else ""
         w = f"{col}>0 {more} AND NOT {UNDECODED} AND {w}"
+        listed = w if kind == "tg" else f"""{w} AND (NOT {alerts.unlisted()} OR src IN (SELECT id FROM {NAME_TYPES[kind]} WHERE type='{kind}'))
+            AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.type='{kind}' AND d.id=src AND start<=d.until)"""
         rows = q(f"""SELECT i.id, COALESCE(c.calls,0) AS calls, COALESCE(c.ms,0) AS ms, c.first, c.last,
             COALESCE(c.emergencies,0) AS emergencies, COALESCE(c.talker,'') AS talker, c.keys, c.radios
-            FROM (SELECT {col} AS id FROM calls WHERE {w} {named}) i
+            FROM (SELECT {col} AS id FROM calls WHERE {listed} {named}) i
             LEFT JOIN (SELECT {col} AS id, SUM(kind!='signal') AS calls, SUM(ms) AS ms, MIN(start) AS first, MAX(start) AS last,
             SUM(emergency) AS emergencies, MAX(talker) AS talker, COUNT(DISTINCT src) AS radios,
             GROUP_CONCAT(DISTINCT CASE WHEN enc THEN COALESCE(kid,0) ELSE -1 END) AS keys FROM calls WHERE {w} GROUP BY {col}) c
@@ -721,7 +780,7 @@ class Handler(BaseHTTPRequestHandler):
             args += self.role["channels"]
         kinds = {"signaling": "sig NOT IN ('trunked','preamble','voice','crypto') AND kind!='PDU'", "unknown": "sig='other'", "crypto": "sig='crypto'",
                  "data": "kind='PDU' OR sig IN ('location','data')", "affiliation": "sig IN ('affiliation','registration')", "damaged": "NOT crc",
-                 "voice": "kind='LC' AND sig='voice'", "talk_permit": "sig='talk_permit'", "dmr": "kind IN ('CSBK','DMR')"}
+                 "voice": "kind='LC' AND sig='voice'", "talk_permit": "sig='talk_permit'", "dvrs": "sig IN ('dvrs_register','dvrs_grant')", "dmr": "kind IN ('CSBK','DMR')"}
         if g("show") in kinds:
             where.append(f"({kinds[g('show')]})")
         if g("chan").isdigit():
@@ -740,6 +799,17 @@ class Handler(BaseHTTPRequestHandler):
                 r["confidence"], r["basis"] = signaling.OBSERVED[r["sig"]]["confidence"], signaling.OBSERVED[r["sig"]]["basis"]
             r["maker"] = (signaling.DMR_MAKERS if r["kind"] == "CSBK" else signaling.MAKERS).get(r["mfid"], "") if r["mfid"] else ""
         return rows
+
+    def signal_sources(self, _):
+        """Per DMR channel: whether control blocks reach this computer at all, so an empty log can be told from a deaf one."""
+        out = []
+        for c in settings["channels"]:
+            if c["mode"] not in ("dmr", "both") or self.role["channels"] is not None and c["id"] not in self.role["channels"]:
+                continue
+            r = q("""SELECT COALESCE(SUM(times),0) AS n, MAX(last) AS last, COALESCE(SUM(CASE WHEN sig IN ('trunked','preamble','wake') THEN times END),0) AS routine
+                FROM frames WHERE chan=? AND kind='CSBK'""", c["id"])[0]
+            out.append({"chan": c["id"], **r, "calls": q("SELECT COUNT(*) AS n FROM calls WHERE chan=? AND proto='DMR' AND kind!='signal'", c["id"])[0]["n"]})
+        self.reply(out)
 
     def signals(self, a):
         self.reply(self.signal_rows(a, 100))
@@ -1175,6 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Bad("Your role does not include that talkgroup.")
         if name:
             q(f"INSERT OR REPLACE INTO {NAME_TYPES[t]} VALUES(?,?,?)", t, i, name)
+            bulk.undrop(t, [i])
         else:
             q(f"DELETE FROM {NAME_TYPES[t]} WHERE type=? AND id=?", t, i)
         if name:
@@ -1399,6 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             db.execute("BEGIN")
             for table, *row in good:
+                db.execute("DELETE FROM dropped WHERE type=? AND id=?", row[:2])
                 db.execute(f"INSERT OR REPLACE INTO {table} VALUES(?,?,?)", row)
             db.execute("COMMIT")
         for t in ("radio", "mdc"):
