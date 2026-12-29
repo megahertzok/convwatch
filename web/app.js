@@ -7,9 +7,19 @@ const hex = (n, w) => n.toString(16).toUpperCase().padStart(w, '0');
 let S = {channels: []}, me = {perms: []}, names = {radio: {}, tg: {}, status: {}, mdc: {}, tones: {}}, keys = [], state = {channels: {}, tuners: {}, alarms: []}, oldest = null, playingId = null, page = 'calls';
 const may = p => me.admin || me.perms.includes(p), chanOf = id => S.channels.find(c => c.id === id), chanName = id => chanOf(id)?.name || 'Channel ' + id;
 
+// Redrawing a button while someone is pressing it throws the click away, because the browser wants press and release on the same
+// element. So nothing is redrawn between the two. Everything new on the page comes through api() or a live event, and both wait here.
+let pressed = 0, waiters = [];
+const release = () => { clearTimeout(pressed); pressed = 0; const w = waiters; waiters = []; for (const f of w) f(); };
+const settled = () => pressed ? new Promise(r => waiters.push(r)) : null;
+addEventListener('pointerdown', () => { clearTimeout(pressed); pressed = setTimeout(release, 4000); }, true);  // the limit is for a release nobody saw
+addEventListener('pointerup', () => { if (pressed) { clearTimeout(pressed); pressed = setTimeout(release, 350); } }, true);  // on a phone the click comes a moment later
+addEventListener('click', () => { if (pressed) { clearTimeout(pressed); pressed = setTimeout(release, 0); } }, true);
+addEventListener('pointercancel', release, true); addEventListener('dragend', release, true);
 async function api(path, body) {
   const r = await fetch('api/' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
   const d = await r.json().catch(() => ({error: 'The server sent an unreadable reply.'}));
+  if (!body) await settled();
   if (r.status === 401) await showLogin();
   if (!r.ok) throw new Error(d.error || 'Request failed.');
   return d;
@@ -127,10 +137,11 @@ function drawChannels() {
   setTitle();
 }
 let es;
+async function stateSoon() { if (stateSoon.on) return; stateSoon.on = true; await settled(); stateSoon.on = false; drawChannels(); if (page === 'settings') settingsState(); }
 function connect() {
   es?.close(); es = new EventSource('api/live');
-  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; drawChannels(); if (page === 'settings') settingsState(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { loadQueue.soon(); } else later(); };
-  es.onerror = () => { state = {...state, offline: true}; drawChannels(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; stateSoon(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { loadQueue.soon(); } else later(); };
+  es.onerror = () => { state = {...state, offline: true}; stateSoon(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
 function later() { clearTimeout(later.t); later.t = setTimeout(guard(refresh), 300); }
@@ -197,8 +208,8 @@ async function loadCalls(more) {
 async function loadTalkgroupList() {
   const rows = (await api('talkgroups')).sort((a, b) => a.id - b.id);
   for (const s of document.querySelectorAll('.f-tg')) {
-    const keep = s.value;
-    s.replaceChildren(el('option', {value: '', textContent: 'All talkgroups'}), ...rows.map(t => el('option', {value: t.id, textContent: names.tg[t.id] ? `${names.tg[t.id]} (${t.id})` : t.id})));
+    const keep = s.value, is = JSON.stringify(rows.map(t => [t.id, names.tg[t.id]])); if (s.dataset.is === is) continue;  // replacing the list would close it while it is open
+    s.dataset.is = is; s.replaceChildren(el('option', {value: '', textContent: 'All talkgroups'}), ...rows.map(t => el('option', {value: t.id, textContent: names.tg[t.id] ? `${names.tg[t.id]} (${t.id})` : t.id})));
     s.value = keep; if (s.selectedIndex < 0) s.value = '';
   }
   return rows;

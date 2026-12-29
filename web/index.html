@@ -227,6 +227,8 @@
           <h2>How it sounds</h2><div class="grid"><label>Tone <select name="style"><option value="professional">Professional</option><option value="blunt">Short and blunt</option><option value="sarcastic">Sarcastic</option></select></label></div>
           <label>Add your own instructions <textarea name="extra" rows="3" maxlength="600" placeholder="Write like a tired night shift dispatcher. Always mention which units responded."></textarea></label>
           <p class="hint">If someone may be hurt or in danger, Claude is told to drop the jokes.</p>
+          <h2>Radio codes</h2><label>What your codes mean, one per line <textarea name="codes" rows="6" maxlength="3000" placeholder="10-8 = in service&#10;10-6 = busy&#10;Signal 30 = fatality"></textarea></label>
+          <p class="hint">Claude knows the common ones, but codes differ between agencies. It goes by this list first, also when the transcript spells a code oddly, such as ten eight or 108.</p>
           <h2>What is sent</h2><label class="check"><input name="names" type="checkbox"> Send names of radios, talkgroups and channels (off: Radio 1, Radio 2)</label>
           <label class="check"><input name="encrypted" type="checkbox"> Include calls that were encrypted on the air</label>
           <p class="hint">Audio cannot be sent. Claude's API takes text and pictures, not sound, so the transcripts made here are all it gets. Choose channels and talkgroups under Watch and transcripts, and where recaps go under Alerts.</p>

@@ -280,6 +280,7 @@ writes short recaps of conversations, once each ends, once a day, or when you pr
 - **You pick the traffic.** Every channel and talkgroup starts off. Nothing goes out from one you did not switch on, also not by hand. Calls that were encrypted on the air need one more switch.
 - **You set the limit.** ConvWatch checks a monthly dollar limit before every request, and can spread it over the month. It counts only its own use.
 - **Some Claude plans include API credits.** The settings page explains how to use them without paying extra. Leave auto-reload off in the Claude Console, because only that stops charges for certain.
+- **Radio codes.** Codes differ between agencies, so list what yours mean. Claude uses that list first.
 - **You set the tone.** Professional, blunt or sarcastic, plus your own instructions. Jokes are off when someone may be hurt.
 
 Recaps show on the Playback and Reports pages, and can go to the same places as alerts. They come from imperfect transcripts, so the

@@ -13,7 +13,7 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit(at);""")
 
 LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
           "log_days": "days to keep the call log", "signal_days": "days to keep the signaling log", "auto_update": "nightly updates", "frequency_mhz": "frequency",
-          "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "encrypted": "include encrypted calls",
+          "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "codes": "radio codes", "encrypted": "include encrypted calls",
           "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "chans": "channels", "on": "turned on"}
 HIDDEN = {"next_channel", "scan_ok"}
 

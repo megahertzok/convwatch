@@ -2,6 +2,12 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.9.1 (2026-12-28)
+
+- Fixed: buttons and calls that sometimes needed a second click or tap. New traffic redrew the page in the middle of the press.
+- Fixed: the talkgroup list closing by itself while open.
+- New: tell Claude what your radio codes mean, for recaps, under Settings, Claude.
+
 ## 1.9 (2026-12-28)
 
 - New: incidents. Group calls, add notes, and export it all as one zip with a readable page, the recordings and a spreadsheet. Recordings in an incident are not cleaned up.
