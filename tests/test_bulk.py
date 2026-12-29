@@ -127,5 +127,16 @@ class Listed(unittest.TestCase):
         self.assertEqual(self.ids(), [11, 12, 13, 14])
 
 
+class Interface(unittest.TestCase):
+    def test_new_unless_classic_is_picked(self):
+        self.assertEqual(server.look()["style"], "new")  # also for settings saved before there was a choice
+        with self.assertRaises(core.Bad):
+            core.clean_settings({"style": "other"})
+
+    def test_every_page_file_is_there(self):
+        for name, _ in server.Handler.STATIC.values():
+            self.assertTrue(os.path.isfile(os.path.join(server.APP, "web", name)), name)
+
+
 if __name__ == "__main__":
     unittest.main()

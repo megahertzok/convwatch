@@ -236,7 +236,7 @@ def look():
         stamp = int(os.stat(P("logo")).st_mtime)
     except FileNotFoundError:
         stamp = 0
-    return {k: settings[k] for k in ("department", "accent", "theme")} | {"logo": stamp}
+    return {k: settings[k] for k in ("department", "accent", "theme", "style")} | {"logo": stamp}
 
 
 
@@ -300,7 +300,7 @@ def shown_settings(role):
     if role.get("admin"):
         return settings
     keep = ("id", "name", "frequency_mhz", "mode", "enabled", "paused", "receiver")
-    return {**{k: settings[k] for k in ("department", "accent", "theme")},
+    return {**{k: settings[k] for k in ("department", "accent", "theme", "style")},
             "channels": [{k: c[k] for k in keep} for c in settings["channels"] if role["channels"] is None or c["id"] in role["channels"]]}
 
 
@@ -369,6 +369,7 @@ class Handler(BaseHTTPRequestHandler):
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
               "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/bulk.js": ("bulk.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+              "/new.css": ("new.css", "text/css"), **{f"/fonts/roboto-{w}.woff2": (f"fonts/roboto-{w}.woff2", "font/woff2") for w in (300, 400, 500)},
               "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),

@@ -4,6 +4,7 @@ Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
 ## 1.12 (2026-12-28)
 
+- New: a new interface, with the pages in a rail on the left, larger type, and a channel panel that turns solid blue while someone is talking. The earlier look is still there: Settings, Appearance, Interface, Classic. Its colors are kept.
 - New: remove radio IDs from the Radios page, one or many at a time. Each can come back when heard again or stay off for good, and can be put back.
 - New: keep new radio IDs off the Radios list, per channel or talkgroup, for places like linked ham repeaters. Calls still show who talked. Under Settings, Watch and transcripts.
 - New: Manage recordings on the Calls page. Download or delete all recordings, or only those of a channel, talkgroup, radio or time. Starred recordings and incidents are never deleted this way.

@@ -469,7 +469,7 @@ function route() {
   for (const n of Object.keys(PAGES)) $('#p-' + n).hidden = n !== page;
   document.querySelectorAll('nav[aria-label=Pages] a').forEach(a => {
     const need = PAGES[a.hash.slice(1)], here = a.hash === '#' + page; a.hidden = !!need && !may(need);
-    here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
+    here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) $('#title').textContent = a.textContent.trim(); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
   });
   $('#channels').hidden = ['settings', 'playback', 'reports', 'incidents'].includes(page);
   openIncident.id = page === 'incidents' && /^\d+$/.test(sub || '') ? +sub : 0;

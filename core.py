@@ -49,7 +49,7 @@ def number(v, lo, hi, what, kind=float):
 lock = threading.RLock()
 DEFAULTS = {
     "audio_days": 30, "max_gb": 8, "log_days": 365, "signal_days": 30, "auto_update": False, "public_host": "",
-    "department": "", "accent": "green", "theme": "system",
+    "department": "", "accent": "green", "theme": "system", "style": "new",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
     "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8, "keywords": [],
 }
@@ -175,7 +175,7 @@ def clean_settings(new):
     s["auto_update"] = bool(s["auto_update"])
     s["department"] = str(s["department"]).strip()[:60]
     if s["accent"] not in ("green", "teal", "blue", "indigo", "violet", "pink") or \
-            s["theme"] not in ("system", "dark", "light"):
+            s["theme"] not in ("system", "dark", "light") or s["style"] not in ("new", "classic"):
         raise Bad("Unknown color choice.")
     s["public_host"] = re.sub(r"^https?://|/.*$", "", str(s["public_host"]).strip().lower())
     if s["public_host"] and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", s["public_host"]):

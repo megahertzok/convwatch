@@ -1,0 +1,55 @@
+/* The new interface. Classic is app.css alone; everything here only applies when the page is marked data-style=new.
+   Colors, type and restraint follow Motorola Solutions' public brand guide: core blue and its tints, warm greys, at most three
+   colors at once (red and amber only for trouble), Roboto Light headlines, nothing bolder than Medium, capitals only on buttons
+   and table headings. No logo, pattern or other artwork of theirs is used, and ConvWatch is not affiliated with them. */
+@font-face{font-family:Roboto;src:url(fonts/roboto-300.woff2) format("woff2");font-weight:300;font-display:swap}
+@font-face{font-family:Roboto;src:url(fonts/roboto-400.woff2) format("woff2");font-weight:400 450;font-display:swap}
+@font-face{font-family:Roboto;src:url(fonts/roboto-500.woff2) format("woff2");font-weight:451 900;font-display:swap}
+#title{display:none}
+:root[data-style=new]{
+ --core:#005eb8;--tint:#a6d1ff;
+ --bg:#1b1917;--bg2:#1b1917;--s1:#211e1b;--s2:#282420;--s3:#36312c;--text:#fff;--dim:#b8b1aa;--edge:oklch(98% .01 70/.13);--edge2:oklch(98% .01 70/.28);
+ --ok:#4da3f2;--fill:#3694ed;--on:#000;--blue:#a6d1ff;--warn:#f0b849;--bad:#ff9a90;--lift:none;--r:6px;--rc:4px}
+:root[data-style=new][data-theme=light]{
+ --bg:#fff;--bg2:#fff;--s1:#fff;--s2:#f6f4f1;--s3:#ebe7e3;--text:#000;--dim:#5c5752;--edge:oklch(25% .02 70/.16);--edge2:oklch(25% .02 70/.42);
+ --ok:#005eb8;--fill:#005eb8;--on:#fff;--blue:#005eb8;--warn:#8a5a00;--bad:#b3261e;--lift:none}
+:root[data-style=new]{
+ & body{font-family:Roboto,system-ui,sans-serif;font-weight:400;font-synthesis:none}& body::before{content:none}
+ & .pop,& .leaflet-container,& .leaflet-tooltip{font-family:Roboto,system-ui,sans-serif}
+ & h1{font-weight:300;letter-spacing:-.02em;line-height:1.1}& h2{font-size:19px;font-weight:400;letter-spacing:-.01em}
+ & #title{display:block;font-size:40px;margin:0 0 18px}
+ & #rep-filters h1{font-size:26px;margin-left:0}& .login h1{font-size:40px}
+ & :is(button,.btn):not(.id,.tx,.play,#tl-body button){border-radius:4px;font-size:13px;font-weight:500;letter-spacing:.01em;text-transform:uppercase}
+ & .primary,& #listen[aria-pressed=true]{border-color:transparent}
+ & :is(input:not([type=checkbox],[type=range]),select,textarea){border-radius:4px}
+ & thead th{font-size:12px;font-weight:500;text-transform:uppercase}
+ & .tag{border-radius:3px}& dialog{box-shadow:0 24px 60px -20px oklch(10% .02 70/.6)}
+ & .swatches label,& #strip,& #toast,& .plan,& .big-meter,& .big-meter i,& .meter,& .meter i,& .ranks i,& .heat i,& .get,& #tl-body button{border-radius:3px}
+ & tr:is(:hover,.now) td:is(:first-child,:last-child){border-radius:0}
+ /* On the air, the whole panel turns blue and the name takes over. It is the one loud thing on the page. */
+ & .who b{font-size:44px;font-weight:300;letter-spacing:-.02em;line-height:1.12}& .channel.small .who b{font-size:28px}
+ & .channel{transition:background .2s}& .channel::before{content:none}
+ & .channel:is(.on,.emerg){--text:#fff;--dim:#e6f1fc;--ok:#fff;--warn:#fff;--bad:#fff;--blue:#fff;--edge:oklch(100% 0 0/.32);--edge2:oklch(100% 0 0/.55);--s3:oklch(100% 0 0/.14);--bg:oklch(100% 0 0/.14);color:#fff;background:var(--core);border-color:transparent}
+ & .channel.emerg{--dim:#fdecea;background:#b3261e}
+ & .stat b{font-size:30px;font-weight:300;letter-spacing:-.02em}
+ & #tl-body button{background:var(--tint);border-color:var(--core)}& #tl-body button.enc{background:var(--core);border-color:var(--tint)}& #tl-body button.emerg{background:var(--bad)}
+ & header{margin:0;width:100%;max-width:none;top:0;border-radius:0;border-width:0 0 1px;background:var(--s2);backdrop-filter:none;box-shadow:none;padding:8px 16px}
+ & header nav a{border:0;border-radius:4px}& header nav a[aria-current],& .cats a[aria-current]{background:var(--core);color:#fff;border-color:transparent}
+ & .brand{font-weight:500;font-size:18px}& .cats a{border-radius:4px}
+ & .player{border-radius:0;background:var(--s2);backdrop-filter:none;width:100%;max-width:none;inset:auto 0 0;border-width:1px 0 0;padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+ & .ball{box-shadow:none}& .play,& .star{border-radius:4px}& .filters{flex-wrap:wrap}& header nav{mask-image:none}
+}
+/* With room to spare the pages move to a rail on the left, so the traffic gets the full height and width of the window. */
+@media(min-width:1100px){:root[data-style=new]{
+ & #app{flex-direction:row}
+ & header{flex:none;flex-direction:column;align-items:stretch;align-self:flex-start;gap:8px;width:216px;height:100dvh;overflow-y:auto;border-width:0 1px 0 0;padding:26px 14px 16px}
+ & .brand{padding:0 10px 18px;flex-wrap:wrap}& .brand strong{white-space:normal;overflow-wrap:anywhere}
+ & header nav{flex-direction:column;gap:3px}& header nav a{gap:12px;padding:11px 10px;font-size:15px}& header nav .i{display:block}
+ & main{flex:1 1 0;min-width:0;max-width:1480px;margin:0;padding:28px 32px max(32px,var(--dock,0px))}
+ & .cats{top:28px}
+ & .player{left:216px;width:auto;margin:0}
+}}
+@media(max-width:760px){:root[data-style=new]{
+ & #title{font-size:30px;margin:6px 0 14px}& .who b{font-size:32px}& header{padding:8px 10px}
+}}
+@media print{:root[data-style=new]{& #title{display:none}& main{padding:0;max-width:none}}}

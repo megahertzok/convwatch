@@ -370,8 +370,9 @@ $('#showlog').onclick = guard(async () => { const p = $('#log'); p.textContent =
 // ---- the smaller forms
 const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); toast(msg); };
 onForm('#f-store', f => saveSettings(f, 'Limits saved')); onForm('#f-scan', f => saveSettings(f, 'Scanning saved'));
-onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme}); toast('Appearance saved'); });
-$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value}); };
+onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value, style: f.look.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme, style: S.style}); drawLook(); toast('Appearance saved'); });
+$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value, style: f.look.value}); drawLook(); };
+function drawLook() { $('#look-color').hidden = $('#f-look').look.value === 'new'; dock(); }
 $('#logo-file').onchange = async e => {
   const file = e.target.files[0], err = $('#f-look .err'); err.textContent = ''; if (!file) return;
   try { const image = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); }); setLook((await api('logo', {image})).look); toast('Logo saved'); } catch (x) { err.textContent = x.message || 'That file could not be read.'; } e.target.value = '';
@@ -416,7 +417,7 @@ function drawSettings(d) {
   const t = d.admin.tunnel; $('#f-public').public_host.value = S.public_host;
   $('#pub-state').textContent = t === 'on' ? `Tunnel is on for https://${S.public_host}. Signing in there needs a passkey or a one-time code.` : t === 'down' ? 'The tunnel is set up but not running. Run "sudo convwatch status" on the server.' : 'Off. This is optional. ConvWatch works fully on your own network without it.';
   $('#tunnel-off').hidden = !t || t === 'off';
-  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; drawSettings.done = true; }
+  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; $('#f-look').look.value = S.style; drawLook(); drawSettings.done = true; }
   watchTask.v ??= d.admin.version; if (drawAdmin(d.admin)) watchTask();
 }
 
