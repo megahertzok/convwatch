@@ -167,7 +167,17 @@ def shown():
     return {**{k: v for k, v in conf.items() if k != "password"}, "stored": bool(conf["password"]), **state}
 
 
+def turn_off():
+    """Only the switch changes. The broker, user and password stay for when it is turned on again."""
+    conf["on"] = False
+    write_private(P("mqtt.json"), json.dumps(conf, indent=1))
+    state.update(ok=False, error="")
+    changed.set()
+
+
 def save(b):
+    if set(b) == {"on"} and not b["on"]:
+        return turn_off()
     new = {"on": bool(b.get("on")), "tls": bool(b.get("tls")), "discovery": bool(b.get("discovery")),
            "host": str(b.get("host") or "").strip(), "user": str(b.get("user") or "").strip()[:100],
            "port": number(b.get("port") or 1883, 1, 65535, "Port", int), "topic": str(b.get("topic") or "").strip().strip("/") or "convwatch"}

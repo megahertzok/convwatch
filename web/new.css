@@ -13,6 +13,7 @@
 :root[data-style=new][data-theme=light]{
  --bg:#fff;--bg2:#fff;--s1:#fff;--s2:#f6f4f1;--s3:#ebe7e3;--text:#000;--dim:#5c5752;--edge:oklch(25% .02 70/.16);--edge2:oklch(25% .02 70/.42);
  --ok:#005eb8;--fill:#005eb8;--on:#fff;--blue:#005eb8;--warn:#8a5a00;--bad:#b3261e;--lift:none}
+:root[data-style=new][data-accent=custom]{--ok:var(--own-text);--fill:var(--own-fill);--on:var(--own-on);--core:var(--own-deep);--tint:var(--own-pale)}
 :root[data-style=new]{
  & body{font-family:Roboto,system-ui,sans-serif;font-weight:400;font-synthesis:none}& body::before{content:none}
  & .pop,& .leaflet-container,& .leaflet-tooltip{font-family:Roboto,system-ui,sans-serif}

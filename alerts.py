@@ -3,7 +3,7 @@
 Messages carry text only, never audio and never keys. Nothing is sent until an administrator adds a destination.
 Email goes through Microsoft Graph or the Gmail API with a sign-in that can only send, so there is no mail server to set up.
 """
-import base64, collections, hashlib, json, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, bisect, collections, hashlib, json, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 
 import mqtt
@@ -192,6 +192,11 @@ def bearer(p):
 COLORS = {"emergency": 0xD93025, "keyword": 0xE8860C, "command": 0xE8860C, "watchdog": 0xE8860C, "unknown": 0xE8860C, "trouble": 0x8A6D00}
 
 
+def clip(text, most):
+    """Pushover and ntfy refuse or repackage a longer message, so end it at a word."""
+    return text if len(text.encode()) <= most else text.encode()[:most].decode(errors="ignore").rsplit(" ", 1)[0] + " ... The rest is in ConvWatch."
+
+
 def deliver(p, m):
     """m: {event, title, text, facts}. Raises Failed."""
     kind, title, text = p["kind"], m["title"], m["text"]
@@ -211,10 +216,10 @@ def deliver(p, m):
     elif kind == "telegram":
         post(f"https://api.telegram.org/bot{p['token']}/sendMessage", {"chat_id": p["chat"], "text": both[:4000]})
     elif kind == "ntfy":
-        post(p["server"].rstrip("/"), {"topic": p["topic"], "title": title, "message": text or title, "priority": 5 if m["event"] == "emergency" else 3},
+        post(p["server"].rstrip("/"), {"topic": p["topic"], "title": title, "message": clip(text or title, 3500), "priority": 5 if m["event"] == "emergency" else 3},
              headers={"Authorization": "Bearer " + p["token"]} if p.get("token") else None)
     elif kind == "pushover":
-        post("https://api.pushover.net/1/messages.json", {"token": p["token"], "user": p["user"], "title": title, "message": text or title,
+        post("https://api.pushover.net/1/messages.json", {"token": p["token"], "user": p["user"], "title": title[:250], "message": clip(text or title, 1000),
                                                          "priority": 1 if m["event"] == "emergency" else 0})
     elif kind == "webhook":
         post(p["url"], {"event": m["event"], "title": title, "text": text, "time": int(time.time()), **m["facts"]})
@@ -253,7 +258,7 @@ def send(event, title, text="", chan=None, plain="", **facts):
     """Hand one message to every destination that wants it. Never waits for the network."""
     outbox.put((event, title, text, chan, plain, facts))
     if event not in ("report", "recap"):
-        mqtt.event(event, title, text, {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said")})
+        mqtt.event(event, title, text, {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said", "only")})
 
 
 def on_time(p, now=None):
@@ -272,6 +277,9 @@ def on_time(p, now=None):
 
 
 def wants(p, event, chan, facts):
+    only = facts.get("only")
+    if only is not None:  # a tone pair that someone gave its own destinations: those, whatever else they listen for
+        return p["on"] and p["id"] in only and on_time(p) and not (facts.get("said") and (p["short"] or not p.get("tone_words")))
     if not p["on"] or event not in p["events"] or (chan and p["chans"] is not None and chan not in p["chans"]):
         return False
     if event == "tone":
@@ -294,7 +302,7 @@ def outbox_loop():
             if len(seen) > HOURLY and event != "emergency":
                 continue
             seen.append(now)
-            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said")}}
+            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said", "only")}}
             if len(seen) > HOURLY and event != "emergency":
                 m = {"event": event, "title": "ConvWatch is pausing alerts here", "text": "Too many in one hour. Emergencies still come through. The rest are in the call log.", "facts": {}}
             elif p["short"] and event != "report":
@@ -385,6 +393,10 @@ def remove_place(pid):
         p = find(pid)
         places.remove(p)
         save()
+        for t in pairs.values():  # a pair must not go quiet because its destination is gone
+            if t.get("to") and p["id"] in t["to"]:
+                t["to"] = [x for x in t["to"] if x != p["id"]] or None
+        save_pairs()
     for d in (state, access, waiting, sent):
         d.pop(p["id"], None)
 
@@ -498,27 +510,105 @@ def tone_key(tone):
     return round(float(a) * 10) * 100000 + round(float(b) * 10) if b else round(float(a) * 10)
 
 
+# The tones Quick Call II reeds are made for, the same list as in native/tones.c, so a pair typed in matches what the decoder reports.
+REEDS = """288.5 296.5 304.7 313.0 321.7 330.5 339.6 349.0 358.6 368.5 378.6 389.0 399.8 410.8 422.1 433.7 445.7 457.9 470.5 483.5
+496.8 510.5 524.6 539.0 553.9 569.1 584.8 600.9 617.4 634.5 651.9 669.9 688.3 707.3 726.8 746.8 767.4 788.5 810.2 832.5 855.5 879.0
+903.2 928.1 953.7 979.9 1006.9 1034.7 1063.2 1092.4 1122.5 1153.4 1185.2 1217.8 1251.4 1285.8 1321.2 1357.6 1395.0 1433.4 1472.9
+1513.5 1555.2 1598.0 1642.0 1687.2 1733.7 1781.5 1830.5 1881.0 1930.2 1989.0 2043.8 2094.5 2155.6 2212.2 2271.7 2334.6 2401.0 2468.2""".split()
+REEDS = [float(x) for x in REEDS]
+# Pairs entered by hand and where their alerts go: {"349000433": {"to": None for the usual destinations, or a list of destination ids}}
+pairs = read_json(P("tones.json"), {})
+
+
+def save_pairs():
+    write_private(P("tones.json"), json.dumps(pairs, indent=1))
+
+
+def snap(f):
+    """The decoder reports the nearest reed, or a whole number when none is near."""
+    i = bisect.bisect(REEDS, f)
+    best = min(REEDS[max(0, i - 1):i + 1], key=lambda r: abs(r - f))
+    return best if abs(best - f) < f * 0.006 else float(round(f))
+
+
+def tone_of(key):
+    """The other way around from tone_key."""
+    a, b = divmod(int(key), 100000)
+    return f"{a / 10:.1f}/{b / 10:.1f}" if a else f"{b / 10:.1f}"
+
+
+def tone_list():
+    """Every pair someone named or entered, and every pair heard, newest first."""
+    out = {}
+    get = lambda k: out.setdefault(k, {"key": k, "tone": tone_of(k), "name": "", "to": None, "heard": 0, "last": None, "chan": None})
+    for r in q("SELECT tone,COUNT(*) AS n,MAX(start) AS last,chan FROM calls WHERE sig='tones' AND tone!='' GROUP BY tone"):
+        get(tone_key(r["tone"])).update(heard=r["n"], last=r["last"], chan=r["chan"])
+    for k, name in names()["tones"].items():
+        get(int(k))["name"] = name
+    for k, t in pairs.items():
+        get(int(k)).update(to=t.get("to"), saved=True)
+    return sorted(out.values(), key=lambda t: (not (t["name"] or t.get("saved")), t["name"].lower(), -(t["last"] or 0)))
+
+
+def save_tone(b):
+    """Name a pair and choose who hears about it. Returns its key."""
+    a = snap(number(b.get("a"), 270, 2600, "First tone (Hz)"))
+    second = str(b.get("b") or "").strip()
+    c = snap(number(second, 270, 2600, "Second tone (Hz)")) if second else None
+    if a == c:
+        raise Bad("The two tones are the same. Leave the second one blank for a single long tone.")
+    key, name = tone_key(f"{a}/{c}" if c else str(a)), re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:60]
+    was = b.get("key")
+    known = {t["key"] for t in tone_list() if t["name"] or t.get("saved")}
+    if key in known and str(was) != str(key):
+        raise Bad("That pair is already in the list. Edit it there.")
+    to = b.get("to")
+    if to is not None:
+        to = [p["id"] for p in places if p["id"] in to] if isinstance(to, list) else []
+    with lock:
+        if was not in (None, "") and str(was) != str(key):
+            remove_tone(was)
+        if name:
+            q("INSERT OR REPLACE INTO names2 VALUES('tones',?,?)", key, name)
+        else:
+            q("DELETE FROM names2 WHERE type='tones' AND id=?", key)
+        if str(key) not in pairs and len(pairs) >= 500:
+            raise Bad("500 pairs is the most ConvWatch handles.")
+        pairs[str(key)] = {"to": to}
+        save_pairs()
+    return key
+
+
+def remove_tone(key):
+    key = number(key, 1, 10 ** 11, "Tone pair", int)
+    with lock:
+        q("DELETE FROM names2 WHERE type='tones' AND id=?", key)
+        if pairs.pop(str(key), None) is not None:
+            save_pairs()
+
+
 def toned(chan, tone, at):
-    name = names()["tones"].get(tone_key(tone))
+    key = tone_key(tone)
+    name, only = names()["tones"].get(key), pairs.get(str(key), {}).get("to")
     label = name or " then ".join(tone.split("/")) + " Hz"
     if not once(("tone", chan, tone), 60):
         return
-    paged[chan] = (at, label, bool(name))
+    paged[chan] = (at, label, bool(name), only)
     where = next((c["name"] for c in settings["channels"] if c["id"] == chan), "")
     send("tone", f"Tone-out: {label}", ", ".join(x for x in (where, time.strftime("%b %-d %H:%M:%S", time.localtime(at))) if x), chan,
-         "Paging tones were heard", tone=tone, name=name, channel=where, named=bool(name))
+         "Paging tones were heard", tone=tone, name=name, channel=where, named=bool(name), only=only)
 
 
 def after_tones(r, text):
     """The first transcript after a page, for those who asked for what was said."""
-    at, label, named_ = paged.get(r["chan"], (0, "", False))
+    at, label, named_, only = paged.get(r["chan"], (0, "", False, None))
     if not at or r["to_radio"] or not at - 15 <= r["start"] <= at + 90 or time.time() > at + 1800:
         return
     first = q("""SELECT id FROM calls WHERE chan=? AND start BETWEEN ? AND ? AND NOT to_radio AND kind NOT IN ('signal','data','control')
                  ORDER BY start,id LIMIT 1""", r["chan"], int(at) - 15, int(at) + 90)
     if first and first[0]["id"] == r["id"]:
         paged.pop(r["chan"], None)
-        send("tone", f"After the {label} tones", text, r["chan"], "Paging tones were heard", named=named_, said=True)
+        send("tone", f"After the {label} tones", text, r["chan"], "Paging tones were heard", named=named_, said=True, only=only)
 
 
 def check_call(uid):

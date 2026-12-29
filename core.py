@@ -49,7 +49,7 @@ def number(v, lo, hi, what, kind=float):
 lock = threading.RLock()
 DEFAULTS = {
     "audio_days": 30, "max_gb": 8, "log_days": 365, "signal_days": 30, "auto_update": False, "public_host": "",
-    "department": "", "accent": "green", "theme": "system",
+    "department": "", "accent": "green", "color": "#2f7fd1", "tint": "", "theme": "system",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
     "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8, "keywords": [],
 }
@@ -174,7 +174,11 @@ def clean_settings(new):
     s.update({k: v for k, v in new.items() if k in DEFAULTS and k not in ("channels", "receivers", "next_channel", "scan_ok", "watch")})
     s["auto_update"] = bool(s["auto_update"])
     s["department"] = str(s["department"]).strip()[:60]
-    if s["accent"] not in ("green", "teal", "blue", "indigo", "violet", "pink") or \
+    for k in ("color", "tint"):
+        s[k] = str(s[k]).strip().lower()
+        if not re.fullmatch(r"#[0-9a-f]{6}", s[k]) and (s[k] or k == "color"):
+            raise Bad("A color is # and six hex digits, such as #2f7fd1.")
+    if s["accent"] not in ("green", "teal", "blue", "indigo", "violet", "pink", "custom") or \
             s["theme"] not in ("system", "dark", "light"):
         raise Bad("Unknown color choice.")
     s["public_host"] = re.sub(r"^https?://|/.*$", "", str(s["public_host"]).strip().lower())

@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from core import Bad, NAME_TYPES, P, db, lock, log, q, read_json, write_private
 
 MAGIC = b"CONVWATCH-BACKUP-1\n"
-PARTS = {"settings": ["settings.json"], "keys": ["keys.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "claude.json", "mqtt.json"], "names": []}
+PARTS = {"settings": ["settings.json"], "keys": ["keys.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "tones.json", "claude.json", "mqtt.json"], "names": []}
 MOST = 40_000_000
 
 

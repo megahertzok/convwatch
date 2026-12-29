@@ -274,7 +274,7 @@ the calls their role includes, but notes are visible to everyone who can open th
 
 ## Transcripts
 
-Off until you turn them on under Settings, Watch and transcripts, for a whole channel or for single talkgroups. The words
+Off until you turn them on under Settings, Transcripts, for a whole channel or for single talkgroups. The words
 show in the call list, can be searched, and light up as the recording plays, with a ball hopping along. Select a word to
 jump to it. Words the computer was unsure about have a dotted line.
 
@@ -296,7 +296,7 @@ Transcripts work a small Pi hard. A faster computer at home, such as a server or
 free. It connects to the Pi, fetches each recording waiting for a transcript and sends back the words. You keep choosing what gets
 transcribed on the Pi, and search, playback and alerts work as before.
 
-1. On the Pi's web page: Settings, Watch and transcripts, **Transcribe on another computer**, **Get a pairing code**.
+1. On the Pi's web page: Settings, Transcripts, **Transcribe on another computer**, **Get a pairing code**.
 2. On the other computer (64-bit Intel, AMD or ARM Linux with systemd, such as Debian, Ubuntu or Fedora):
 
    ```
@@ -353,11 +353,11 @@ Claude is told to leave such details out of what it writes. That is only a backs
 sent, and it can miss.
 
 Recaps show on the Playback and Reports pages, and can go to the same places as alerts. They come from imperfect transcripts, so the
-recording is what counts. The API key is stored on your computer, never shown again, and included in encrypted backups.
+recording is what counts. **Length** decides how much is written: to fit the conversation, short, medium or detailed. The API key is stored on your computer, never shown again, and included in encrypted backups.
 
 ## Watch rules and alerts
 
-Under Settings, Watch and transcripts, each channel has its own rules, and any talkgroup can differ from its channel:
+Under Settings, Watch, each channel has its own rules, and any talkgroup can differ from its channel:
 
 - **Encryption watchdog:** calls must be encrypted, encrypted with one certain key, or clear. Leave it off where it does not matter.
 - **Unknown radios:** flags radios that have no name yet. Name one and its flags go away.
@@ -382,14 +382,14 @@ Each destination gets only what you pick: emergencies, the watchdog, unknown rad
 remotely, paging tones, a silent channel, a channel that stops working, recaps, or the weekly summary. Each can have its own days
 and hours. Outside them messages are dropped, except emergencies.
 
-**Tone-outs** work on analog channels. Name a pair of tones in the call list to get "Station 2" instead of the frequencies. The
-words said after the tones can follow once they are transcribed. **The silence alarm** is set per channel under Watch and
-transcripts, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
+**Tone-outs** work on analog channels. Under Settings, Paging tones, add or name each Quick Call II pair to get "Station 2" instead of
+the frequencies. Pairs that were heard are listed there too. A pair can alert everyone who has paging tones ticked, only the
+destinations you pick, or nobody. The words said after the tones can follow once they are transcribed. **The silence alarm** is set per channel under Watch, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
 ## Home Assistant and MQTT (optional)
 
-Off until you turn it on under Settings, Alerts. ConvWatch publishes to your own broker, under the prefix `convwatch`:
+Off until you turn it on under Settings, Alerts. Turning it off again keeps your broker settings. ConvWatch publishes to your own broker, under the prefix `convwatch`:
 
 | Topic | What it holds |
 |---|---|
@@ -453,7 +453,7 @@ sudo convwatch update            update from GitHub now
 sudo convwatch rollback          go back to the version before the last update
 sudo convwatch dongles           list RTL-SDR dongles, and give twins their own serial number
 sudo convwatch driver            reinstall the RTL-SDR driver
-sudo convwatch tunnel            optional: set up remote access (tunnel off turns it off)
+sudo convwatch tunnel            optional: set up remote access (tunnel off turns it off, its token is kept)
 sudo convwatch passkey [user]    make a one-time link that adds a passkey
 sudo convwatch passkeys          list passkeys (passkeys remove N removes one)
 ```
@@ -495,7 +495,9 @@ If you ever lock yourself out, run `sudo convwatch passkey` on the server, or si
 ## Updates
 
 Use **Settings > Updates and backup**, or `sudo convwatch update`. **Check for updates** shows what is new first. The same release notes
-are in [CHANGELOG.md](CHANGELOG.md). Every update saves a backup, and `sudo convwatch rollback` returns to the version before.
+are in [CHANGELOG.md](CHANGELOG.md). Every update saves a backup, and **Go back** on the same page, or `sudo convwatch rollback`, returns to
+the version before. Going back keeps calls, recordings, names and keys, puts the settings back to how they were just before that
+update, and turns nightly updates off. The **Install log** on that page keeps what the last updates and rollbacks did.
  Nightly updates are off until you turn them on. Settings, keys,
 names, recordings and the call log live outside the code, so updates never touch them and they never reach GitHub.
 

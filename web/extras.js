@@ -82,33 +82,78 @@ rf.oninput = () => guard(loadReport)(); rf.onsubmit = e => e.preventDefault(); $
 // ---- what to watch for, per channel and talkgroup
 const opt = (v, t) => el('option', {value: v, textContent: t});
 const encOptions = () => [opt('', "Don't check"), opt('enc', 'Must be encrypted, any key'), ...keys.map(k => opt('kid:' + k.kid, 'Must be encrypted with ' + (k.label || 'key ' + k.kid))), opt('clear', 'Must be clear')];
-async function drawWatch() {
-  if ($('#watch-list').contains(document.activeElement) && drawWatch.dirty) return;
-  drawWatch.dirty = false; const heard = await api('talkgroups');
-  $('#watch-list').replaceChildren(...S.channels.map(c => {
+// Watch and Transcripts are two pages over one set of rules. Each one shows its own fields and leaves the rest of a rule as it is.
+async function drawRules(list, own, note, build) {
+  const box = $(list); if (box.contains(document.activeElement) && box.dirty) return;
+  box.dirty = false; const heard = await api('talkgroups');
+  box.replaceChildren(...S.channels.map(c => {
     const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = c.mode !== 'analog', f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
-    const enc = el('select', {}, ...encOptions()); if (![...enc.options].some(o => o.value === w.enc)) enc.append(opt(w.enc, 'Must be encrypted with key ' + w.enc.slice(4))); enc.value = w.enc;
-    const tick = (on, t) => { const i = el('input', {type: 'checkbox', checked: on}); return [i, el('label', {className: 'check'}, i, ' ' + t)]; }, [unk, unkL] = tick(w.unknown, 'Flag unknown radios'), [skip, skipL] = tick(w.skip, 'Keep new radio IDs off the Radios list'), [txt, txtL] = tick(w.text, 'Make transcripts'), [rec, recL] = tick(w.recap, 'Recap with Claude'), cl = last.claude.on;
+    const tick = (k, t) => { const i = el('input', {type: 'checkbox', checked: !!w[k]}); return [() => i.checked, el('label', {className: 'check'}, i, ' ' + t)]; };
+    const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return [() => s.value ? s.value === '1' : undefined, s]; };
+    const encPick = (v, same) => { const s = el('select', {}, ...(same ? [opt('same', 'Same')] : []), ...encOptions()); v ??= same ? 'same' : ''; if (![...s.options].some(o => o.value === v)) s.append(opt(v, 'Must be encrypted with key ' + v.slice(4))); s.value = v; return [() => s.value === 'same' ? undefined : s.value, s]; };
+    const {top, cols} = build({c, w, voice, tick, three, encPick});
     function row(id, r = {}) {
-      const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return s; };
       const known = heard.find(t => String(t.id) === String(id)) || names.tg[id], pick = el('select', {}, ...(id && !known ? [opt(id, id)] : []), opt('', 'Choose a talkgroup'), ...[...new Set([...heard.map(t => t.id), ...Object.keys(names.tg).map(Number)])].sort((a, b) => a - b).map(t => opt(t, names.tg[t] ? `${names.tg[t]} (${t})` : t)), opt('other', 'Another ID'));
-      const own = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), e = el('select', {}, opt('same', 'Same'), ...encOptions()), u = three(r.unknown), sk = three(r.skip), t = three(r.text), c2 = three(r.recap), rm = el('button', {type: 'button', textContent: 'Remove'});
-      if (r.enc != null && ![...e.options].some(o => o.value === r.enc)) e.append(opt(r.enc, 'Must be encrypted with key ' + r.enc.slice(4)));
-      pick.value = id || ''; e.value = r.enc ?? 'same'; pick.onchange = () => { own.hidden = pick.value !== 'other'; if (!own.hidden) own.focus(); };
-      const box = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, own), el('label', {}, 'Encryption', e), el('label', {}, 'Flag unknown radios', u), el('label', {}, 'Keep IDs off the list', sk), el('label', {}, 'Transcripts', t), ...(cl ? [el('label', {}, 'Recap with Claude', c2)] : []), rm); rm.onclick = () => { box.remove(); drawWatch.dirty = true; };
-      box.value = () => { const i = pick.value === 'other' ? own.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, {...(e.value === 'same' ? {} : {enc: e.value}), ...(u.value ? {unknown: u.value === '1'} : {}), ...(sk.value ? {skip: sk.value === '1'} : {}), ...(t.value ? {text: t.value === '1'} : {}), ...(c2.value ? {recap: c2.value === '1'} : {})}]; };
-      return box;
+      const other = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), rm = el('button', {type: 'button', textContent: 'Remove'}), parts = cols(r);
+      pick.value = id || ''; pick.onchange = () => { other.hidden = pick.value !== 'other'; if (!other.hidden) other.focus(); };
+      const line = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, other), ...parts.map(([, , t, e]) => el('label', {}, t, e)), rm); rm.onclick = () => { line.remove(); box.dirty = true; };
+      line.value = () => { const i = pick.value === 'other' ? other.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, Object.fromEntries(parts.map(([k, get]) => [k, get()]).filter(([, v]) => v !== undefined))]; };
+      return line;
     }
-    const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); drawWatch.dirty = true; };
-    rows.append(...Object.entries(w.tgs).map(([i, r]) => row(i, r)));
-    const quiet = el('input', {type: 'number', min: 0, max: 720, step: 0.25, value: w.quiet || '', placeholder: 'Off'});
-    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...(voice ? [el('label', {}, 'Encryption watchdog', enc)] : []), unkL, skipL, txtL, ...(cl ? [recL] : []), el('label', {}, 'Alert after hours of silence', quiet)),
-      ...(voice ? [el('p', {className: 'hint', textContent: 'Talkgroups that should be treated differently. Same means the same as the channel.'}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
-    f.oninput = () => drawWatch.dirty = true;
-    onForm(f, async () => { await api('watch', {chan: c.id, rule: {enc: enc.value, unknown: unk.checked, skip: skip.checked, text: txt.checked, recap: rec.checked, quiet: quiet.value || 0, tgs: Object.fromEntries([...rows.children].map(b => b.value()))}}); drawWatch.dirty = false; toast(c.name + ' saved'); await init(); });
+    const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); box.dirty = true; };
+    rows.append(...Object.entries(w.tgs).filter(([, r]) => own.some(k => k in r)).map(([i, r]) => row(i, r)));
+    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...top.map(t => t[2])), ...(voice ? [el('p', {className: 'hint', textContent: note}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
+    f.oninput = () => box.dirty = true;
+    onForm(f, async () => {
+      const rest = r => Object.fromEntries(Object.entries(r).filter(([k]) => !own.includes(k))), now = {tgs: {}, ...S.watch[c.id]}, tgs = {};
+      for (const [i, r] of Object.entries(now.tgs)) if (Object.keys(rest(r)).length) tgs[i] = rest(r);
+      for (const [i, r] of [...rows.children].map(b => b.value())) tgs[i] = {...tgs[i], ...r};
+      await api('watch', {chan: c.id, rule: {...now, ...Object.fromEntries(top.map(([k, get]) => [k, get()])), tgs}}); box.dirty = false; toast(c.name + ' saved'); await init(); await refreshSettings();
+    });
     return f;
   }), ...(S.channels.length ? [] : [el('p', {className: 'hint', textContent: 'Add a channel first.'})]));
 }
+const SAME = 'Talkgroups that should be treated differently. Same means the same as the channel.';
+const drawWatch = () => drawRules('#watch-list', ['enc', 'unknown', 'skip', 'quiet'], SAME, ({w, voice, tick, three, encPick}) => {
+  const quiet = el('input', {type: 'number', min: 0, max: 720, step: 0.25, value: w.quiet || '', placeholder: 'Off'}), [enc, encS] = encPick(w.enc);
+  return {top: [...(voice ? [['enc', enc, el('label', {}, 'Encryption watchdog', encS)]] : []), ['unknown', ...tick('unknown', 'Flag unknown radios')], ['skip', ...tick('skip', 'Keep new radio IDs off the Radios list')], ['quiet', () => quiet.value || 0, el('label', {}, 'Alert after hours of silence', quiet)]],
+    cols: r => { const e = encPick(r.enc, true), u = three(r.unknown), k = three(r.skip); return [['enc', e[0], 'Encryption', e[1]], ['unknown', u[0], 'Flag unknown radios', u[1]], ['skip', k[0], 'Keep IDs off the list', k[1]]]; }};
+});
+const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on));
+const drawTexts = async () => {
+  const cl = last.claude.on; for (const e of ['#tq-settings', '#f-speech', '#helper']) $(e).hidden = !textOn(); $('#text-off').hidden = textOn() || !S.channels.length;
+  await drawRules('#text-list', cl ? ['text', 'recap'] : ['text'], SAME, ({tick, three}) => ({top: [['text', ...tick('text', 'Make transcripts')], ...(cl ? [['recap', ...tick('recap', 'Recap with Claude')]] : [])],
+    cols: r => { const t = three(r.text), c = three(r.recap); return [['text', t[0], 'Transcripts', t[1]], ...(cl ? [['recap', c[0], 'Recap with Claude', c[1]]] : [])]; }}));
+};
+
+// ---- paging tones: every pair that was named, entered or heard, and who hears about it
+const hz = t => t.split('/').join(' then ') + ' Hz', usualFor = named => last.alerts.filter(p => p.on && p.events.includes('tone') && (named || !p.named_tones));
+async function drawTones() {
+  const {pairs, analog} = await api('tones'), mine = pairs.filter(t => t.name || t.saved), rest = pairs.filter(t => !t.name && !t.saved);
+  const goes = t => { const to = t.to ? last.alerts.filter(p => t.to.includes(p.id)) : usualFor(!!t.name), names_ = to.map(p => p.name + (p.on ? '' : ' (turned off)')).join(', '); return names_ ? 'Alerts go to ' + names_ : t.to ? 'No alerts, on purpose' : 'No alerts yet. No destination has Paging tones ticked'; };
+  const heard = t => t.heard ? `Heard ${t.heard} ${t.heard === 1 ? 'time' : 'times'}, last ${when(t.last)}` + (S.channels.length > 1 && t.chan ? ' on ' + chanName(t.chan) : '') : 'Not heard yet';
+  $('#tone-where').replaceChildren(...(analog.length ? [`Listening on ${analog.join(', ')}. `] : ['No analog channel is turned on, so nothing can be heard yet. Add one under ', el('a', {href: '#settings/channels', textContent: 'Channels'}), '. ']), ...(last.alerts.length ? [] : ['To get messages, first add a destination under ', el('a', {href: '#settings/alerts', textContent: 'Alerts'}), '.']));
+  $('#tone-list').replaceChildren(...mine.map(t => item(t.name || hz(t.tone), [t.name ? `${hz(t.tone)}. ${heard(t)}` : heard(t), goes(t)], t.to && !t.to.length ? 'off' : '', button('Edit', () => editTone(t))))); $('#tone-none').hidden = mine.length > 0;
+  $('#tone-new').hidden = !rest.length; const row = t => item(hz(t.tone), heard(t), '', button('Name it', () => editTone(t)));
+  $('#tone-heard').replaceChildren(...rest.slice(0, 12).map(row), ...(rest.length > 12 ? [el('details', {}, el('summary', {textContent: `${rest.length - 12} more`}), el('div', {className: 'items'}, ...rest.slice(12, 200).map(row)))] : []));
+}
+function editTone(t) {
+  const f = openDialog('#tone-dialog', !t ? 'Add a tone pair' : t.name || t.saved ? 'Edit ' + (t.name || hz(t.tone)) : 'Name this pair', async f => {
+    const who = f.elements.who.value, to = who === 'usual' ? null : who === 'none' ? [] : [...f.querySelectorAll('.dests :checked')].map(i => i.value);
+    if (who === 'only' && !to.length) throw new Error('Pick at least one destination, or choose Nobody.');
+    await api('tones', {key: t?.key ?? null, a: f.elements.a.value.trim(), b: f.elements.b.value.trim(), name: f.elements.name.value, to}); toast('Tone pair saved'); drawTones.soon = true;
+  }, t && (t.name || t.saved) ? async () => { if (!confirm(`Remove ${t.name || hz(t.tone)}?` + (t.heard ? ' It was heard on the air, so it stays in the list of pairs without a name.' : ''))) return false; await api('tones/remove', {key: t.key}); } : null);
+  const [a, b] = (t?.tone || '').split('/'); f.elements.name.value = t?.name || ''; f.elements.a.value = a || ''; f.elements.b.value = b || ''; f.elements.a.readOnly = f.elements.b.readOnly = !!t?.heard;
+  f.elements.who.value = !t?.to ? 'usual' : t.to.length ? 'only' : 'none'; f.querySelector('[value=only]').disabled = !last.alerts.length;
+  f.querySelector('.dests').replaceChildren(...last.alerts.map(p => el('label', {className: 'check'}, el('input', {type: 'checkbox', value: p.id, checked: !!t?.to?.includes(p.id)}), ' ' + p.name + (p.on ? '' : ' (turned off)'))));
+  const shape = () => {
+    const who = f.elements.who.value, to = usualFor(!!f.elements.name.value.trim()).map(p => p.name).join(', '); f.querySelector('.picks_').hidden = who !== 'only';
+    $('#tone-usual').replaceChildren(...(!last.alerts.length ? ['There is no destination yet. Add one under ', el('a', {href: '#settings/alerts', textContent: 'Alerts', onclick: () => $('#tone-dialog').close()}), ', then come back.'] : who === 'usual' ? [to ? `Right now that is ${to}.` : 'Right now no destination has Paging tones ticked, so nobody is told.'] : who === 'only' ? ['They get it even if Paging tones is not ticked for them. Their days and hours still count.'] : []));
+  };
+  f.onchange = shape; f.elements.name.oninput = shape; shape();
+}
+$('#addtone').onclick = () => editTone(); $('#tone-dialog').addEventListener('close', () => { if (page === 'settings' && showing() === 'tones') setTimeout(guard(drawTones), 300); });
+
 // ---- where the transcripts stand: what is being written, what waits, and how far behind that is
 const mb = n => (n / 1e6).toFixed(0), span_ = s => s < 90 ? Math.round(s) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? (s / 3600).toFixed(s < 36000 ? 1 : 0) + ' h' : Math.round(s / 86400) + ' days';
 const MODEL = {tiny: 'Fast', base: 'Balanced', small: 'Best'};
@@ -148,10 +193,10 @@ function drawQueue(box, s, full) {
   box.replaceChildren(...out);
 }
 async function loadQueue() {
-  const set = page === 'settings' && showing() === 'watch', pb = page === 'playback'; if (!set && !pb || !may('recordings')) return;
+  const set = page === 'settings' && showing() === 'transcripts', pb = page === 'playback'; if (!set && !pb || !may('recordings')) return;
   const s = await api('transcripts');
   if (s.helper && me.admin) drawHelper(s.helper);
-  if (set) drawQueue($('#tq-settings'), s, true);
+  if (set && textOn()) drawQueue($('#tq-settings'), s, true);
   if (pb) { const d = $('#tq-play'), [tone, head] = queueHead(s); d.hidden = !s.wanted && !s.waiting && s.step !== 'download'; d.firstElementChild.replaceChildren(el('span', {className: 'tqhead ' + tone}, el('i'), 'Transcripts: ' + head[0].toLowerCase() + head.slice(1))); if (d.open) drawQueue(d.lastElementChild, s); }
 }
 loadQueue.soon = () => { loadQueue.t ||= setTimeout(() => { loadQueue.t = 0; loadQueue().catch(() => {}); }, 400); };
@@ -177,7 +222,7 @@ function drawAlerts(d) {
     const times = (p.from != null ? `. From ${p.from}:00 until ${p.to}:00` : '') + (p.days ? `. ${p.days.length} days a week` : '');
     return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : '') + times, p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
   }));
-  $('#alert-none').hidden = d.alerts.length > 0; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }
+  $('#alert-none').hidden = d.alerts.length > 0; const weekly = d.alerts.some(p => p.on && p.events.includes('report')); $('#f-report .when').hidden = !weekly; $('#report-off').hidden = weekly; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }
 }
 function editAlert(p) {
   let kind = p?.kind || 'discord', made;
@@ -232,12 +277,13 @@ function mailSignIn(p) {
   }
   begin(p.kind === 'm365'); d.showModal();
 }
+const mqttShape = onSwitch($('#f-mqtt'), () => last.mqtt.on, async () => { drawMqtt(last.mqtt = await api('mqtt', {on: false})); toast('MQTT is off. Its settings are kept.'); });
 function drawMqtt(m) {
-  const f = $('#f-mqtt'); if (!drawMqtt.done) { fill(f, {...m, password: ''}); drawMqtt.done = true; }
+  const f = $('#f-mqtt'); if (!drawMqtt.done) { fill(f, {...m, password: ''}); mqttShape(); drawMqtt.done = true; }
   f.password.placeholder = m.stored ? 'Saved. Leave blank to keep it.' : '';
-  $('#mq-state').textContent = !m.on ? 'Off. Nothing is published.' : m.ok ? 'Connected.' : m.error || 'Connecting.'; $('#mq-state').classList.toggle('err', m.on && !m.ok && !!m.error);
+  $('#mq-state').textContent = !m.on ? 'Off. Nothing is published.' + (m.host ? ' Your settings are kept.' : '') : m.ok ? 'Connected.' : m.error || 'Connecting.'; $('#mq-state').classList.toggle('err', m.on && !m.ok && !!m.error);
 }
-onForm('#f-mqtt', async f => { drawMqtt(await api('mqtt', read(f))); f.password.value = ''; toast('MQTT settings saved'); setTimeout(guard(init), 2500); });
+onForm('#f-mqtt', async f => { drawMqtt(last.mqtt = await api('mqtt', read(f))); f.password.value = ''; toast('MQTT settings saved'); setTimeout(guard(init), 2500); });
 function drawHelper(h) {
   const t = $('#hp-state'); t.className = h.paired && h.name && !h.online ? 'err' : 'hint';
   t.textContent = !h.paired ? 'Not set up. This computer writes the transcripts.' : h.online ? `${h.name} is connected and writing the transcripts.` : h.name ? `${h.name} was last heard from ${span_(h.ago)} ago.` : 'Waiting for the other computer to connect.';
@@ -264,12 +310,12 @@ async function loadRecaps(from, to) {
   function recapBox(r) { return el('article', {className: 'recap'}, el('b', {textContent: r.title}), el('p', {textContent: r.text}), el('small', {textContent: [KIND[r.kind] || (r.tgt ? label('tg', r.tgt) : r.chan ? chanName(r.chan) : 'Selected calls'), `${when(r.start)} to ${when(r.end)}`, `${r.ids.length} transmissions`].join(', ')})); }
 }
 const askRecap = async (body, b) => { b.disabled = true; const was = b.textContent; b.textContent = 'Claude is reading'; try { return await api('recap', body); } finally { b.disabled = false; b.textContent = was; } };
-const fc = $('#f-claude');
+const fc = $('#f-claude'), claudeShape = onSwitch(fc, () => last.claude.on, async () => { const c = await api('claude', {on: false}); await init(); drawClaude(c); toast('Claude recaps are off. The key and settings are kept.'); });
 function drawClaude(c) {
-  if (!fc.contains(document.activeElement) || !drawClaude.done) { for (const e of fc.elements) if (e.name && e.name in c) e.type === 'checkbox' ? e.checked = c[e.name] : e.value = c[e.name]; drawClaude.done = true; }
+  if (!fc.contains(document.activeElement) || !drawClaude.done) { for (const e of fc.elements) if (e.name && e.name in c) e.type === 'checkbox' ? e.checked = c[e.name] : e.value = c[e.name]; claudeShape(); drawClaude.done = true; }
   fc.key.placeholder = c.stored ? 'Saved. Leave blank to keep it.' : 'sk-ant-'; $('#cl-forget').hidden = !c.stored; $('#cl-test').hidden = !c.stored;
   const usd = n => '$' + (n > 0 && n < .01 ? n.toFixed(4) : n.toFixed(2));
-  $('#cl-state').textContent = !c.on ? 'Off. Nothing is sent anywhere.' : c.error || `On. ${usd(c.month)} of ${usd(c.budget)} used, ${usd(c.today)} today. Up to ${usd(c.left)} more today. Renews ${new Date(c.renews * 1000).toLocaleDateString()}.` + (c.ok ? ` Last recap ${when(c.ok)}.` : ''); $('#cl-state').classList.toggle('err', c.on && !!c.error);
+  $('#cl-state').textContent = !c.on ? 'Off. Nothing is sent anywhere.' + (c.stored ? ' Your key and settings are kept.' : '') : c.error || `On. ${usd(c.month)} of ${usd(c.budget)} used, ${usd(c.today)} today. Up to ${usd(c.left)} more today. Renews ${new Date(c.renews * 1000).toLocaleDateString()}.` + (c.ok ? ` Last recap ${when(c.ok)}.` : ''); $('#cl-state').classList.toggle('err', c.on && !!c.error);
   const picks = S.channels.map(ch => { const r = S.watch[ch.id] || {}, tg = on => Object.entries(r.tgs || {}).filter(([, t]) => t.recap === on).map(([i]) => label('tg', +i)), yes = tg(true), no = tg(false); return r.recap ? `${ch.name}: everything${no.length ? ' except ' + no.join(', ') : ''}` : yes.length ? `${ch.name}: only ${yes.join(', ')}` : ''; }).filter(Boolean);
   $('#cl-what').replaceChildren(...(picks.length ? picks.flatMap(t => [t, el('br')]) : ['Nothing is picked, so nothing is sent.']));
   $('#cl-meter').hidden = !c.on; $('#cl-meter').firstChild.style.width = Math.min(100, c.month / (c.budget || 1) * 100) + '%';
@@ -277,7 +323,7 @@ function drawClaude(c) {
 onForm(fc, async f => {
   const o = {}; for (const e of f.elements) if (e.name) o[e.name] = e.type === 'checkbox' ? e.checked : e.value;
   if (o.on && !last.claude.on && !confirm('Turn on Claude recaps? Transcripts of the channels and talkgroups you choose will be sent to Anthropic.')) return;
-  const c = await api('claude', o); f.key.value = ''; await init(); drawClaude.done = false; drawClaude(c); toast(o.on ? 'Saved. Choose channels under Watch and transcripts.' : 'Saved');
+  const c = await api('claude', o); f.key.value = ''; await init(); drawClaude.done = false; drawClaude(c); toast(o.on ? 'Saved. Choose channels under Transcripts.' : 'Saved');
 });
 $('#cl-test').onclick = guard(async () => { const b = $('#cl-test'); b.disabled = true; try { $('#cl-out').textContent = (await api('claude/test', {})).text; $('#cl-out').hidden = false; } finally { b.disabled = false; await init(); } });
 $('#cl-forget').onclick = guard(async () => { if (!confirm('Turn off recaps and remove the key from this computer? Delete the key in the Claude Console too if you do not need it.')) return; const c = await api('claude/forget', {}); await init(); drawClaude.done = false; drawClaude(c); toast('Turned off'); });

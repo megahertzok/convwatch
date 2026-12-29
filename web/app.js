@@ -465,7 +465,7 @@ $('#listen').onclick = guard(async () => listen());
 $('#closeplayer').onclick = () => { stopQueue(); follow = null; $('#audio').pause(); $('#player').hidden = true; playingId = null; mark(); };
 
 // ---- shell
-const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', incidents: 'incidents', reports: null, settings: null};
+const PAGES = {calls: null, playback: 'recordings', radios: null, talkgroups: null, map: 'locations', incidents: 'incidents', reports: null, settings: null, help: null};
 function route() {
   const [p, sub] = location.hash.slice(1).split('/');
   page = p in PAGES && (!PAGES[p] || may(PAGES[p])) ? p : 'calls';
@@ -474,9 +474,9 @@ function route() {
     const need = PAGES[a.hash.slice(1)], here = a.hash === '#' + page; a.hidden = !!need && !may(need);
     here ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); if (here) $('#title').textContent = a.textContent.trim(); if (here) a.parentElement.scrollLeft = a.offsetLeft - 60;
   });
-  $('#channels').hidden = ['map', 'settings', 'playback', 'reports', 'incidents'].includes(page);
+  $('#channels').hidden = ['map', 'settings', 'playback', 'reports', 'incidents', 'help'].includes(page);
   openIncident.id = page === 'incidents' && /^\d+$/.test(sub || '') ? +sub : 0;
-  if (page === 'settings') openSettings(sub); else guard(refresh)();
+  if (page === 'settings') openSettings(sub); else if (page === 'help') openHelp(sub); else guard(refresh)();
 }
 window.onhashchange = () => { route(); scrollTo(0, 0); };
 // The player floats over the page. Keep that much room under everything, however tall its transcript makes it.

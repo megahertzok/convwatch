@@ -21,7 +21,7 @@ PUBLIC_PORT = int(os.environ.get("CONVWATCH_PUBLIC_PORT", "8090"))
 CERT = os.environ.get("CONVWATCH_CERT", "/etc/convwatch/cert.pem")
 CERTKEY = os.environ.get("CONVWATCH_CERTKEY", "/etc/convwatch/key.pem")
 ADMIN = os.environ.get("CONVWATCH_ADMIN", "/var/lib/convwatch-admin")
-ADMIN_ACTIONS = ("check", "update", "rtl-driver", "serial-setup", "reboot", "tunnel-on", "tunnel-off")
+ADMIN_ACTIONS = ("check", "update", "rollback", "tunnel-forget", "rtl-driver", "serial-setup", "reboot", "tunnel-on", "tunnel-off")
 
 
 # ---------------------------------------------------------------- recordings and storage
@@ -151,6 +151,11 @@ def admin_info():
     except OSError:
         info["requested"] = ""
     info["helper"] = os.path.isdir(ADMIN)
+    try:  # the version "Go back" leads to: release, commit and when the backup was made
+        with open(os.path.join(ADMIN, "rollback")) as f:
+            info["back"] = dict(zip(("release", "version", "saved"), f.read().split("\n")))
+    except OSError:
+        info["back"] = None
     if info.get("state") == "running" or info["requested"]:
         try:
             p = read_json(os.path.join(ADMIN, "progress.json"), None)
@@ -159,6 +164,37 @@ def admin_info():
         if p and not p["done"] and p["time"] > time.time() - 60:
             info["progress"] = p
     return info
+
+
+def read_log(most=200_000):
+    try:
+        with open(os.path.join(ADMIN, "log.txt"), errors="replace") as f:
+            return f.read()[-most:]
+    except OSError:
+        return ""
+
+
+def task_history():
+    out = []
+    try:
+        files = [n for n in os.listdir(os.path.join(ADMIN, "logs")) if re.fullmatch(r"\d{1,12}\.json", n)]
+    except OSError:
+        files = []
+    for n in sorted(files, key=lambda n: int(n[:-5]), reverse=True)[:30]:
+        try:
+            d = read_json(os.path.join(ADMIN, "logs", n), {})
+        except (OSError, ValueError):
+            continue
+        out.append({"id": n[:-5], "at": os.path.getmtime(os.path.join(ADMIN, "logs", n)), **{k: d.get(k) for k in ("action", "state", "began", "ended", "before", "after", "message")}})
+    # The update that first brought this in was run by the version before, which did not file its log. It is still in log.txt.
+    now, path = admin_info(), os.path.join(ADMIN, "log.txt")
+    try:
+        at = os.path.getmtime(path) if os.path.getsize(path) else 0
+    except OSError:
+        at = 0
+    if at > max([0, *(x.pop("at") for x in out)]) and now.get("state") in ("done", "failed") and now.get("action") != "booted":
+        out.insert(0, {"id": "0", "action": now.get("action"), "state": now["state"], "began": int(at), "ended": None, "before": None, "after": None, "message": now.get("message", "")})
+    return out
 
 
 def ask_admin(action):
@@ -237,7 +273,7 @@ def look():
         stamp = int(os.stat(P("logo")).st_mtime)
     except FileNotFoundError:
         stamp = 0
-    return {k: settings[k] for k in ("department", "accent", "theme")} | {"logo": stamp}
+    return {k: settings[k] for k in ("department", "accent", "color", "tint", "theme")} | {"logo": stamp}
 
 
 
@@ -301,7 +337,7 @@ def shown_settings(role):
     if role.get("admin"):
         return settings
     keep = ("id", "name", "frequency_mhz", "mode", "enabled", "paused", "receiver")
-    return {**{k: settings[k] for k in ("department", "accent", "theme")},
+    return {**{k: settings[k] for k in ("department", "accent", "color", "tint", "theme")},
             "channels": [{k: c[k] for k in keep} for c in settings["channels"] if role["channels"] is None or c["id"] in role["channels"]]}
 
 
@@ -369,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
 
     STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
               "/app.css": ("app.css", "text/css"), "/look.js": ("look.js", "text/javascript"),
-              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/bulk.js": ("bulk.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
+              "/settings.js": ("settings.js", "text/javascript"), "/playback.js": ("playback.js", "text/javascript"), "/extras.js": ("extras.js", "text/javascript"), "/help.js": ("help.js", "text/javascript"), "/bulk.js": ("bulk.js", "text/javascript"), "/incidents.js": ("incidents.js", "text/javascript"), "/leaflet.js": ("leaflet/leaflet.js", "text/javascript"),
               "/new.css": ("new.css", "text/css"), **{f"/fonts/roboto-{w}.woff2": (f"fonts/roboto-{w}.woff2", "font/woff2") for w in (300, 400, 500)},
               "/leaflet.css": ("leaflet/leaflet.css", "text/css"), "/convwatch-keys-sample.csv": ("keys-sample.csv", "text/csv")}
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
@@ -379,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
            "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
            "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals/dmr": ("expert", "signal_sources"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
-           "/api/admin": ("admin", "admin_state"), "/api/hardware": ("admin", "hardware"),
+           "/api/admin": ("admin", "admin_state"), "/api/tasks": ("admin", "task_logs"), "/api/tones": ("admin", "tones"), "/api/hardware": ("admin", "hardware"),
            "/api/recordings": ("recordings", "bulk_count"), "/api/recordings.zip": ("recordings", "bulk_zip")}
     POST = {"/api/logout": (None, "logout"), "/api/password": (None, "password"), "/api/look": (None, "my_look"), "/api/passkeys/self": (None, "passkey_self"),
             "/api/passkeys/remove": (None, "passkey_remove"), "/api/name": ("names", "save_name"), "/api/names/import": ("names", "import_names"),
@@ -390,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/helper/pair": ("admin", "helper_pair"), "/api/helper/set": ("admin", "helper_set"), "/api/helper/forget": ("admin", "helper_forget"),
             "/api/mqtt": ("admin", "mqtt_save"), "/api/roast": ("recaps", "roast"), "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
             "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
-            "/api/watch": ("admin", "save_watch"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
+            "/api/watch": ("admin", "save_watch"), "/api/tones": ("admin", "tone_save"), "/api/tones/remove": ("admin", "tone_remove"), "/api/alerts": ("admin", "alert_save"), "/api/alerts/remove": ("admin", "alert_remove"), "/api/alerts/test": ("admin", "alert_test"),
             "/api/alerts/signin": ("admin", "alert_signin"), "/api/alerts/finish": ("admin", "alert_finish"), "/api/alerts/telegram": ("admin", "alert_telegram"),
             "/api/settings": ("admin", "save_settings"), "/api/plan": ("admin", "plan"),
             "/api/channels": ("admin", "save_channel"), "/api/channels/remove": ("admin", "remove_channel"), "/api/channels/pause": ("admin", "pause_channel"),
@@ -846,13 +882,24 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"notes": ahead + have, "version": have[0]["version"] if have else ""})
 
     def admin_state(self, _):
-        i = admin_info()
-        try:
-            with open(os.path.join(ADMIN, "log.txt"), errors="replace") as f:
-                i["log"] = f.read()[-6000:]
-        except OSError:
-            i["log"] = ""
-        self.reply(i)
+        self.reply({**admin_info(), "log": read_log(6000)})
+
+    def task_logs(self, a):
+        """What the root helper did lately. The list without the text, or the text of one."""
+        want = a.get("id", [""])[0]
+        if want:
+            if not re.fullmatch(r"\d{1,12}", want):
+                raise Bad("That log is gone.")
+            if want == "0":
+                return self.reply({"text": read_log()})
+            try:
+                return self.reply({"text": read_json(os.path.join(ADMIN, "logs", want + ".json"), {}).get("text", "")})
+            except ValueError:
+                raise Bad("That log cannot be read.")
+        self.reply(task_history())
+
+    def tones(self, _):
+        self.reply({"pairs": alerts.tone_list(), "analog": [c["name"] for c in settings["channels"] if c["mode"] == "analog" and c["enabled"]]})
 
     def hardware(self, _):
         self.reply(hardware.passive())
@@ -1214,14 +1261,16 @@ class Handler(BaseHTTPRequestHandler):
         if not b.get("on"):
             ask_admin("tunnel-off")
             return self.reply({"ok": True})
-        m = re.search(r"eyJ[A-Za-z0-9_=-]{40,}", str(b.get("token", "")))
-        if not m:
+        typed = str(b.get("token") or "").strip()
+        m = re.search(r"eyJ[A-Za-z0-9_=-]{40,}", typed)
+        if not m and (typed or not admin_info().get("tunnel_saved")):
             raise Bad("Paste the tunnel token from Cloudflare. It starts with eyJ. The whole install command works too.")
         with lock:
             new = clean_settings({"public_host": b.get("public_host", "")})
             if not new["public_host"]:
                 raise Bad("Enter the public address you set in Cloudflare.")
-            write_private(P("tunnel.token"), m[0] + "\n")
+            if m:
+                write_private(P("tunnel.token"), m[0] + "\n")
             ask_admin("tunnel-on")
             store_settings(new)
         self.reply({"ok": True})
@@ -1375,6 +1424,13 @@ class Handler(BaseHTTPRequestHandler):
             store_settings({**settings, "watch": {**{k: v for k, v in settings["watch"].items() if any(str(c["id"]) == k for c in settings["channels"])},
                                                   str(chan): alerts.clean_watch(b.get("rule") or {})}})
         transcribe.again()
+        self.reply({"ok": True})
+
+    def tone_save(self, b):
+        self.reply({"key": alerts.save_tone(b)})
+
+    def tone_remove(self, b):
+        alerts.remove_tone(b.get("key"))
         self.reply({"ok": True})
 
     def alert_save(self, b):

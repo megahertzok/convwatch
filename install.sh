@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ConvWatch installer and root helper.
 #   sudo ./install.sh              install, or repair an existing install
-#   sudo ./install.sh <task>       check | update | rollback | nightly | rtl-driver | serial-setup | tunnel-on | tunnel-off | reboot
+#   sudo ./install.sh <task>       check | update | rollback | nightly | rtl-driver | serial-setup | tunnel-on | tunnel-off | tunnel-forget | reboot
 # The web service has no root rights. It asks for one of these fixed tasks by writing its name to
 # /var/lib/convwatch/admin.request, which systemd passes to "install.sh requested".
 set -euo pipefail
@@ -38,8 +38,57 @@ except OSError: pass
 on = subprocess.run(["systemctl", "is-enabled", "-q", "convwatch-tunnel"], stderr=subprocess.DEVNULL).returncode == 0
 up = subprocess.run(["systemctl", "is-active", "-q", "convwatch-tunnel"]).returncode == 0
 d["tunnel"] = "on" if on and up else "down" if on else "off"
+d["tunnel_saved"] = os.path.exists(os.path.join(conf, "tunnel.token"))
 open(p + ".tmp", "w").write(json.dumps(d)); os.chmod(p + ".tmp", 0o644); os.replace(p + ".tmp", p)
 PY
+}
+
+release() { sed -n 's/^## \([^ ]*\).*/\1/p' "$SRC/CHANGELOG.md" 2>/dev/null | head -1 || true; }
+
+keep_log() { # began before message: files the finished log away, so the next task does not wipe it and the web page can show it later.
+  install -d -m 755 $ADMIN/logs
+  python3 - "$ADMIN" "$1" "$2" "$(release)" "$3" <<'PY' || true
+import glob, json, os, re, sys, time
+folder, began, before, after, message = sys.argv[1:6]
+try: s = json.load(open(os.path.join(folder, "status.json")))
+except (OSError, ValueError): s = {}
+text = open(os.path.join(folder, "log.txt"), errors="replace").read()
+if len(text) > 200_000: text = "(The beginning was left out.)\n" + text[-200_000:]
+small = lambda d: d.get("state") == "done" and (d.get("action") == "check" or d.get("action") == "update" and "Already up to date." in d.get("text", ""))
+if not before:  # the status may be about something later by now, such as the last start of the computer
+    try: g = json.load(open(os.path.join(folder, "progress.json")))
+    except (OSError, ValueError): g = {}
+    if g.get("action"): s = {"action": g["action"], "state": "stopped" if not g.get("done") else "failed" if "ERROR: " in text else "done"}
+began = int(began) if began.isdigit() else int(os.path.getmtime(os.path.join(folder, "log.txt")))
+p = os.path.join(folder, "logs", f"{began}.json")
+d = {"action": s.get("action"), "state": os.environ.get("STATE") or ("stopped" if s.get("state") == "running" else s.get("state")), "began": began, "ended": int(time.time()) if before else None,
+     "before": before, "after": after if before else "", "message": message or s.get("message", ""), "text": text}
+with open(p + ".tmp", "w") as f: json.dump(d, f)
+os.chmod(p + ".tmp", 0o644); os.replace(p + ".tmp", p)
+# The last 12 that did something, and the last 3 that only looked.
+kept = [0, 0]
+for p in sorted(glob.glob(os.path.join(folder, "logs", "*.json")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0), reverse=True):
+    try: k = small(json.load(open(p)))
+    except (OSError, ValueError): k = True
+    kept[k] += 1
+    if kept[k] > (3 if k else 12): os.remove(p)
+PY
+}
+
+keep_leftover() { # A log that nobody filed away: from before logs were kept, or from a task the power cut short.
+  if [ -s $ADMIN/log.txt ] && [ -z "$(find $ADMIN/logs -name '*.json' -newer $ADMIN/log.txt 2>/dev/null | head -1)" ]; then keep_log "" "" ""; fi
+}
+
+offer_rollback() { # Tells the web page which version "Go back" leads to. It cannot read the backups itself.
+  local from was
+  from=$(ls -1d $BACKUP/*/ 2>/dev/null | tail -1) || true
+  was=$(cat "$from/commit" 2>/dev/null) || true
+  if [ -n "$was" ] && git -C $SRC cat-file -e "$was" 2>/dev/null; then
+    git -C $SRC show "$was:CHANGELOG.md" 2>/dev/null | sed -n 's/^## \([^ ]*\).*/\1/p' | head -1 > $ADMIN/rollback.tmp || true
+    git -C $SRC log -1 --date=short --format='%cd (%h)' "$was" >> $ADMIN/rollback.tmp
+    basename "$from" >> $ADMIN/rollback.tmp
+    chmod 644 $ADMIN/rollback.tmp; mv -f $ADMIN/rollback.tmp $ADMIN/rollback
+  else rm -f $ADMIN/rollback; fi
 }
 
 packages() { # Only what is needed to run. Compilers come later, and only if this computer has to compile.
@@ -328,6 +377,7 @@ service() {
   install -d -m 700 -o convwatch -g convwatch $DATA
   chown -R convwatch:convwatch $DATA
   install -d -m 755 $ADMIN $CONF
+  offer_rollback
   git -C $SRC log -1 --date=short --format='%cd (%h)' > $CONF/version
   git -C $SRC rev-parse HEAD > $CONF/commit
   chmod 644 $CONF/version $CONF/commit
@@ -514,6 +564,7 @@ tunnel_on() {
   mark plan tunnel; mark step tunnel
   local t=""
   if [ -f $DATA/tunnel.token ]; then t=$(head -c 4096 $DATA/tunnel.token | tr -d '\r\n'); rm -f $DATA/tunnel.token; fi
+  if [ -z "$t" ] && [ -s $CONF/tunnel.token ]; then t=$(cat $CONF/tunnel.token); fi # turned off earlier, now back on
   [[ $t =~ ^eyJ[A-Za-z0-9_=-]{40,}$ ]] || die "No valid tunnel token was given."
   if ! command -v cloudflared >/dev/null; then
     say "Installing cloudflared from Cloudflare"
@@ -532,12 +583,16 @@ tunnel_on() {
   echo "Tunnel connected."
 }
 
-tunnel_off() { mark plan tunnel; mark step tunnel; systemctl disable -q --now convwatch-tunnel; rm -f $CONF/tunnel.token; echo "Tunnel is off."; }
+tunnel_off() { mark plan tunnel; mark step tunnel; systemctl disable -q --now convwatch-tunnel; echo "Tunnel is off. Its token is kept for when you turn it on again."; }
+
+tunnel_forget() { mark plan tunnel; mark step tunnel; systemctl disable -q --now convwatch-tunnel 2>/dev/null || true; rm -f $CONF/tunnel.token; echo "Tunnel is off and its token is removed."; }
 
 task() { # Runs one task with its output kept for the web page.
   local action=$1; shift
   install -d -m 755 $ADMIN
   exec 9>/run/convwatch-task.lock; flock -n 9 || die "Another ConvWatch task is running."
+  local began before ok=0 why=""; began=$(date +%s) before=$(release)
+  keep_leftover
   : > $ADMIN/log.txt; chmod 644 $ADMIN/log.txt
   status running "$action" ""
   if { command -v python3 && [ -f "$HERE/progress.py" ]; } >/dev/null; then
@@ -550,11 +605,12 @@ task() { # Runs one task with its output kept for the web page.
   else
     { local code=0; bash "$HERE/install.sh" "$@" 2>&1 || code=$?; echo $code > $ADMIN/code; } 9>&- | tee -a $ADMIN/log.txt
   fi
-  if [ "$(cat $ADMIN/code)" = 0 ]; then status done "$action" ""
-  else
-    status failed "$action" "$(grep -a '^ERROR: ' $ADMIN/log.txt | tail -1 | cut -c8- || true)"
-    return 1
-  fi
+  if [ "$(cat $ADMIN/code)" != 0 ]; then ok=1; why=$(grep -a '^ERROR: ' $ADMIN/log.txt | tail -1 | cut -c8- || true); fi
+  offer_rollback
+  # Filed first: the page looks for the log as soon as the status says the task is over.
+  STATE=$([ $ok = 0 ] && echo done || echo failed) keep_log "$began" "${before:-?}" "$why"
+  status "$([ $ok = 0 ] && echo done || echo failed)" "$action" "$why"
+  return $ok
 }
 
 case "${1:-install}" in
@@ -577,6 +633,8 @@ case "${1:-install}" in
     case "$want" in
       update) task update do-update ;;
       check) task check do-check ;;
+      rollback) task rollback do-rollback ;;
+      tunnel-forget) task tunnel-forget do-tunnel-forget ;;
       rtl-driver) task rtl-driver do-rtl-driver ;;
       serial-setup) task serial-setup do-serial-setup ;;
       tunnel-on) task tunnel-on do-tunnel-on ;;
@@ -585,8 +643,8 @@ case "${1:-install}" in
       *) die "Unknown task." ;;
     esac ;;
   nightly) if grep -q '"auto_update": true' $DATA/settings.json 2>/dev/null; then task update do-update; fi ;;
-  booted) status done booted "" ;;
-  check|update|rollback|rtl-driver|serial-setup|tunnel-on|tunnel-off) task "$1" "do-$1" ;;
+  booted) keep_leftover; status done booted "" ;;
+  check|update|rollback|rtl-driver|serial-setup|tunnel-on|tunnel-off|tunnel-forget) task "$1" "do-$1" ;;
   do-update) update ;;
   do-check) check ;;
   do-rollback) rollback ;;
@@ -597,6 +655,7 @@ case "${1:-install}" in
   do-serial-setup) serial_setup ;;
   do-tunnel-on) tunnel_on ;;
   do-tunnel-off) tunnel_off ;;
+  do-tunnel-forget) tunnel_forget ;;
   # For .github/workflows/decoder.yml
   bundle-ref) bundle_ref ;;
   bundle) bundle "$2" ;;

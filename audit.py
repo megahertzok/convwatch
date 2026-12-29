@@ -11,7 +11,7 @@ with db:
     db.executescript("""CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, user TEXT, place TEXT, ip TEXT, what TEXT);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);""")
 
-LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
+LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "color": "custom color", "tint": "background tint", "length": "recap length", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
           "log_days": "days to keep the call log", "signal_days": "days to keep the signaling log", "auto_update": "nightly updates", "frequency_mhz": "frequency",
           "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "codes": "radio codes", "encrypted": "include encrypted calls",
           "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "skip": "leave radio IDs off the list", "quiet": "hours of silence", "named_tones": "only named tones", "tone_words": "words after tones", "days": "days", "from": "from hour", "to": "to hour", "chans": "channels", "on": "turned on"}
@@ -90,7 +90,7 @@ def compare(a, b):
     return out
 
 
-ADMIN = {"check": "Checked for updates", "update": "Started an update", "rtl-driver": "Repaired the RTL-SDR driver", "serial-setup": "Set up the GPIO serial port", "reboot": "Restarted the server"}
+ADMIN = {"check": "Checked for updates", "update": "Started an update", "rollback": "Started going back to the version before the last update", "tunnel-forget": "Removed the saved tunnel token", "rtl-driver": "Repaired the RTL-SDR driver", "serial-setup": "Set up the GPIO serial port", "reboot": "Restarted the server"}
 
 
 def told(path, b, people):
@@ -114,6 +114,8 @@ def told(path, b, people):
         "passkeys/remove": lambda: "Removed a passkey", "users/signout": lambda: f"Signed out {who(b.get('id'))} everywhere",
         "logo": lambda: "Changed the logo" if b.get("image") else "Removed the logo", "admin": lambda: ADMIN.get(b.get("action")),
         "tunnel": lambda: "Turned on remote access" if b.get("on") else "Turned off remote access", "dongles/serial": lambda: f"Wrote serial number {b.get('serial')} to a dongle",
+        "tones": lambda: f"Saved tone pair {b.get('a')}" + (f" then {b.get('b')}" if b.get("b") else "") + f" Hz, name {str(b.get('name') or '').strip()[:60] or 'blank'}, alerts to " + ("the usual destinations" if b.get("to") is None else ", ".join(p["name"] for p in alerts.places if p["id"] in b["to"]) or "nobody"),
+        "tones/remove": lambda: f"Removed the name and alerts of tone pair {alerts.tone_of(b['key'])} Hz",
         "alerts/test": lambda: "Sent a test alert", "helper/pair": lambda: "Made a pairing code for a transcript helper",
         "helper/forget": lambda: "Disconnected the transcript helper", "helper/set": lambda: "Changed what happens when the transcript helper is offline", "transcribe/skip": lambda: "Cleared the transcript queue", "claude/test": lambda: "Tested Claude recaps", "roast": lambda: "Asked Claude to comment on the report card", "recap": lambda: "Asked Claude for a recap" + (f" of incident {inc(b.get('incident'))}" if b.get("incident") else f" of {count(len(b.get('ids') or []), 'call')}"), "transcribe": lambda: f"Asked for {count(len(b.get('ids') or []), 'transcript')}",
         "backup": lambda: "Downloaded a backup, with keys and users", "backup/restore": lambda: "Restored a backup: " + ", ".join(map(str, b.get("parts") or [])),

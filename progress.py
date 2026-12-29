@@ -11,7 +11,7 @@ TITLES = {"github": "Check GitHub", "packages": "System packages", "driver": "RT
           "restart": "Restart ConvWatch", "back": "Put the earlier version back", "serial": "Serial port", "tunnel": "Cloudflare tunnel"}
 HEAD = {"install": "Installing", "update": "Updating", "check": "Checking for updates", "rollback": "Going back a version",
         "rtl-driver": "Repairing the receiver driver", "serial-setup": "Setting up the serial port", "tunnel-on": "Starting the tunnel",
-        "tunnel-off": "Turning off the tunnel"}
+        "tunnel-off": "Turning off the tunnel", "tunnel-forget": "Removing the tunnel token"}
 GUESS = {"github": 3, "packages": 45, "driver": 40, "native": 6, "download": 10, "backup": 3, "service": 5, "restart": 8}  # seconds, for a first run
 
 

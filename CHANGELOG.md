@@ -2,6 +2,19 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.14 (2026-12-29)
+
+- New: Settings, Paging tones lists Quick Call II pairs. Name each one, add pairs before they are heard, and choose which destinations get a message for each.
+- New: Help, with a setup list and answers that link to the page they are about. Each settings page links to its own answer.
+- New: go back to the version before the last update from Settings, Updates and backup.
+- New: the install log stays after an update or restart. The last 12 updates, rollbacks and other system tasks are kept.
+- New: choose how long recaps are. The new default fits the conversation, so a long talk with several subjects gets a longer recap. Before, eight sentences was the most.
+- New: custom colors under Appearance, in both looks.
+- Changed: updates, release notes and install logs are on one card. Older release notes are folded away, and so are backup and restore.
+- Changed: Watch and Transcripts are separate pages. Claude recaps and Remote access moved to the bottom of the settings list, under Optional extras.
+- Changed: settings of a feature that is off are hidden. Turning MQTT, Claude recaps or remote access off takes effect at once and keeps everything you set. That includes the tunnel token, which you can remove with its own button.
+- Fixed: a very long message to Pushover or ntfy is shortened. Before, it could be refused.
+
 ## 1.13 (2026-12-29)
 
 - Fixed: a call or data message kept only the last position a radio sent, so its trail lost the ones before. Every position is now kept. Positions already lost cannot be brought back.

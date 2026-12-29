@@ -5,7 +5,7 @@ const cats = [...document.querySelectorAll('.panes>[data-cat]')];
 const mayOpen = s => 'admin' in s.dataset ? me.admin : !s.dataset.perm || may(s.dataset.perm);
 function openSettings(want) {
   const open = cats.filter(mayOpen), cur = open.find(s => s.dataset.cat === want) || open[0];
-  $('.cats').replaceChildren(...open.map(s => { const a = el('a', {href: '#settings/' + s.dataset.cat}, icon(s.dataset.icon), s.dataset.title); if (s === cur) a.setAttribute('aria-current', 'page'); return a; }));
+  let group; $('.cats').replaceChildren(...open.flatMap(s => { const a = el('a', {href: '#settings/' + s.dataset.cat}, icon(s.dataset.icon), s.dataset.title); if (s === cur) a.setAttribute('aria-current', 'page'); const head = s.dataset.group && s.dataset.group !== group ? [el('h3', {textContent: group = s.dataset.group})] : []; return [...head, a]; }));
   for (const s of cats) s.hidden = s !== cur;
   document.querySelectorAll('[data-admin]').forEach(e => { if (!e.dataset.cat) e.hidden = !me.admin; });
   const tab = $('.cats [aria-current]'); $('.cats').scrollLeft = tab.offsetLeft - 20;
@@ -14,10 +14,16 @@ function openSettings(want) {
 const showing = () => cats.find(s => !s.hidden)?.dataset.cat;
 async function refreshSettings() {
   const c = showing();
-  if (c === 'system') await Promise.all([loadStats(), loadHealth()]); else if (c === 'receivers') await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'updates') { await drawNotes(); drawBackup(); } else if (c === 'audit') await loadAudit(); else if (c === 'watch') { await drawWatch(); await loadQueue(); }
+  if (c === 'system') await Promise.all([loadStats(), loadHealth()]); else if (c === 'receivers') await hardware(); else if (c === 'keys') await drawMissing(); else if (c === 'logs') await loadSignals(); else if (c === 'updates') { drawBackup(); await Promise.all([drawNotes(), drawRuns()]); } else if (c === 'tones') await drawTones(); else if (c === 'audit') await loadAudit(); else if (c === 'watch') await drawWatch(); else if (c === 'transcripts') { await drawTexts(); await loadQueue(); }
 }
 function fill(form, s) { for (const i of form.elements) if (i.name in s && i.type !== 'radio') i.type === 'checkbox' ? i.checked = s[i.name] : i.value = s[i.name] ?? ''; }
 function read(form) { const o = {}; for (const i of form.elements) if (i.name) o[i.name] = i.type === 'checkbox' ? i.checked : i.value; return o; }
+// A switch with details: they show only while it is on. Switching off counts at once and keeps everything that was set.
+function onSwitch(form, isOn, off) {
+  const box = form.elements.on, draw = () => { for (const w of form.querySelectorAll('[data-when=on]')) w.hidden = !box.checked; };
+  box.onchange = async () => { draw(); form.querySelector('.err').textContent = ''; if (box.checked || !isOn()) return; try { if (await off() === false) { box.checked = true; draw(); } } catch (x) { box.checked = true; draw(); form.querySelector('.err').textContent = x.message; } };
+  draw(); return draw;
+}
 function onForm(id, fn) {
   const f = typeof id === 'string' ? $(id) : id, err = f.querySelector('.err');
   f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; const b = e.submitter; if (b) b.disabled = true; try { await fn(f); } catch (x) { err.textContent = x.message; } finally { if (b) b.disabled = false; } };
@@ -252,10 +258,11 @@ async function drawMissing() {
 }
 
 // ---- system tasks
-const TASKS = {check: 'Checking GitHub for updates', update: 'Updating ConvWatch', 'rtl-driver': 'Repairing the RTL-SDR driver', 'serial-setup': 'Setting up the GPIO serial port', reboot: 'Restarting the server', 'tunnel-on': 'Starting the Cloudflare tunnel', 'tunnel-off': 'Turning off the tunnel'};
+const TASKS = {check: 'Checking GitHub for updates', update: 'Updating ConvWatch', rollback: 'Going back to the earlier version', 'tunnel-forget': 'Removing the tunnel token', 'rtl-driver': 'Repairing the RTL-SDR driver', 'serial-setup': 'Setting up the GPIO serial port', reboot: 'Restarting the server', 'tunnel-on': 'Starting the Cloudflare tunnel', 'tunnel-off': 'Turning off the tunnel'};
 const timeLeft = s => s == null ? 'Working out how long this takes' : s < 10 ? 'A few seconds left' : s < 55 ? 'Under a minute left' : `About ${Math.max(1, Math.round(s / 60))} min left`;
 function drawAdmin(a) {
-  $('#ver').textContent = `Version ${a.version || 'unknown'}.` + (a.checked ? ` Last checked ${when(a.checked)}.` : '');
+  drawAdmin.last = a; drawVersion();
+  const back = $('#goback'); back.hidden = !a.back; if (a.back) back.textContent = `Go back to ${a.back.release && a.back.release !== drawNotes.version ? 'version ' + a.back.release : 'the build of ' + a.back.version}`;
   const busy = a.requested || (a.state === 'running' && a.action), box = $('#task'), failed = a.state === 'failed', p = busy && a.progress, away = p?.step === 'restart';
   const what = TASKS[a.requested || a.action] || 'Working';
   watchTask.busy = !!busy; box.hidden = !busy && !failed && !a.reboot;
@@ -267,13 +274,13 @@ function drawAdmin(a) {
   const strip = $('#strip'); strip.hidden = !busy; strip.children[0].textContent = what; strip.children[1].textContent = away ? 'Restarting. This page comes back by itself.' : p ? `${pct}%, ${timeLeft(p.left).toLowerCase()}` : 'Starting'; strip.children[2].style.width = pct + '%';
   box.querySelector(':scope>button')?.remove();
   if (!busy && a.reboot) { const b = el('button', {className: 'primary', textContent: 'Restart the server'}); b.style.justifySelf = 'start'; b.onclick = guard(async () => { if (confirm('Restart the server now? Monitoring stops for a minute or two.')) await task('reboot'); }); $('#task-text').after(b); }
-  $('#task-details').hidden = !a.log || (!busy && !failed); if (failed) $('#task-details').open = true; $('#task-log').textContent = a.log || ''; $('#task-log').scrollTop = 1e9;
+  $('#task-details').hidden = !a.log || (!busy && !failed); for (const b of [$('#f-update .primary'), $('#check'), back]) b.disabled = !!busy; if (failed) $('#task-details').open = true; $('#task-log').textContent = a.log || ''; $('#task-log').scrollTop = 1e9;
   return busy;
 }
 async function task(action) { await api('admin', {action}); drawAdmin({...await api('admin'), requested: action}); watchTask(); }
 function watchTask() {
   clearTimeout(watchTask.t);
-  watchTask.t = setTimeout(async () => { try { const a = await api('admin'); if (watchTask.v && a.version !== watchTask.v) { try { sessionStorage.setItem('updated', '1'); } catch {} location.hash = 'settings/system'; return location.reload(); } if (!drawAdmin(a)) { toast(a.state === 'failed' ? 'That did not work. Details are under Settings.' : 'Done'); await init(); return refreshSettings(); } } catch {} watchTask(); }, 1200);
+  watchTask.t = setTimeout(async () => { try { const a = await api('admin'); if (watchTask.v && a.version !== watchTask.v) { try { sessionStorage.setItem('updated', a.action === 'rollback' || a.requested === 'rollback' ? 'back' : '1'); } catch {} location.hash = 'settings/updates'; return location.reload(); } if (!drawAdmin(a)) { toast(a.state === 'failed' ? 'That did not work. Details are under Settings.' : 'Done'); await init(); return refreshSettings(); } } catch {} watchTask(); }, 1200);
 }
 
 
@@ -370,8 +377,19 @@ $('#showlog').onclick = guard(async () => { const p = $('#log'); p.textContent =
 // ---- the smaller forms
 const saveSettings = async (f, msg) => { S = await api('settings', read(f)); fill(f, S); toast(msg); };
 onForm('#f-store', f => saveSettings(f, 'Limits saved')); onForm('#f-scan', f => saveSettings(f, 'Scanning saved'));
-onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, accent: f.accent.value, theme: f.theme.value}); setLook({...applyLook.last, department: S.department, accent: S.accent, theme: S.theme}); toast('Appearance saved'); });
-$('#f-look').oninput = e => { const f = e.currentTarget; if (e.target.type !== 'file') applyLook({...applyLook.last, accent: f.accent.value, theme: f.theme.value}); };
+const lookForm = $('#f-look'), sameTint = $('#tint-same'), lookNow = () => ({accent: lookForm.accent.value, theme: lookForm.theme.value, color: lookForm.color.value, tint: sameTint.checked ? '' : lookForm.tint.value});
+function drawPickers() {
+  $('#own-colors').hidden = lookForm.accent.value !== 'custom'; $('#preset-hint').hidden = lookForm.accent.value === 'custom';
+  if (sameTint.checked) lookForm.tint.value = lookForm.color.value; lookForm.tint.disabled = $('#tint-hex').disabled = sameTint.checked;
+  for (const k of ['color', 'tint']) { const i = $(`#${k}-hex`); if (document.activeElement !== i) i.value = lookForm[k].value; } $('#color-warn').hidden = !nearAlarm(lookForm.color.value);
+}
+onForm('#f-look', async f => { S = await api('settings', {department: f.department.value, ...lookNow()}); setLook({...applyLook.last, department: S.department, accent: S.accent, color: S.color, tint: S.tint, theme: S.theme}); toast('Appearance saved'); });
+lookForm.oninput = e => {
+  if (e.target.type === 'file' || e.target.name === 'department') return;
+  const m = e.target.id.match(/^(color|tint)-hex$/); if (m) { const v = '#' + e.target.value.trim().replace(/^#/, '').toLowerCase(); if (!/^#[0-9a-f]{6}$/.test(v)) return; lookForm[m[1]].value = v; }
+  drawPickers(); applyLook({...applyLook.last, ...lookNow()});
+};
+for (const k of ['color', 'tint']) $(`#${k}-hex`).onblur = () => drawPickers();
 $('#my-look').onchange = guard(async e => { const style = e.target.value; await api('look', {style}); me.style = style; setLook({...applyLook.last, style}); dock(); toast(style === 'new' ? 'New look is on' : 'Back to Classic'); });
 $('#logo-file').onchange = async e => {
   const file = e.target.files[0], err = $('#f-look .err'); err.textContent = ''; if (!file) return;
@@ -382,21 +400,48 @@ onForm('#f-pass', async f => { await api('password', read(f)); f.reset(); toast(
 onForm('#f-public', async f => {
   const to = f.public_host.value.trim().toLowerCase().replace(/^https?:\/\/|\/.*$/g, ''), moved = S.public_host && to !== S.public_host;
   if (moved && !confirm(`Change the address to ${to}? Every passkey stops working, because passkeys belong to the old address.${last.public ? ' You are signed in through it now, so this page stops too. To get back in you need the server\'s own network.' : ''}`)) return;
-  await api('tunnel', {on: true, ...read(f)}); f.token.value = ''; await init(); watchTask(); toast('Turning on. Progress is under System.'); });
+  await api('tunnel', {...read(f), on: true}); f.token.value = ''; await init(); watchTask(); toast('Turning on. The bar at the top shows how far it is.'); });
+const drawPublic = onSwitch($('#f-public'), () => ['on', 'down'].includes(last.admin.tunnel), async () => {
+  if (!confirm(last.public ? 'Turn off remote access? You are using it right now, so this page stops working. It can only be turned on again from the server\'s own network.' : 'Turn off remote access? The address and token are kept for when you turn it on again.')) return false;
+  await api('tunnel', {on: false}); watchTask(); toast('Turning off. Its settings are kept.');
+});
+$('#tunnel-forget').onclick = guard(async () => { if (confirm('Remove the saved tunnel token from this computer? To turn remote access on again you need to copy it from Cloudflare once more.')) await task('tunnel-forget'); });
 onForm('#f-update', () => task('update'));
 $('#check').onclick = guard(() => task('check'));
+function drawVersion() {
+  const a = drawAdmin.last || {}, v = drawNotes.version; $('#ver').replaceChildren(el('b', {textContent: v ? 'Version ' + v : 'Version'}), (v ? ', ' : ' ') + `build ${a.version || 'unknown'}.` + (a.checked ? ` Last checked ${when(a.checked)}.` : ''));
+}
 async function drawNotes() {
-  const {notes, version} = await api('notes');
-  const fresh = notes.filter(n => n.available), box = n => el('details', {className: n.available ? 'fresh' : '', open: n === notes[0]}, el('summary', {}, el('b', {textContent: 'Version ' + n.version}), ` ${n.date} `, ...(n.available ? [el('span', {className: 'tag t-ok', textContent: 'Not installed yet'})] : n.version === version ? [el('span', {className: 'tag t-dim', textContent: 'Installed'})] : [])),
+  const {notes, version} = await api('notes'); drawNotes.version = version; drawAdmin(drawAdmin.last || last.admin);
+  const fresh = notes.filter(n => n.available), box = (n, open) => el('details', {className: n.available ? 'fresh' : '', open}, el('summary', {}, el('b', {textContent: 'Version ' + n.version}), ` ${n.date} `, ...(n.available ? [el('span', {className: 'tag t-ok', textContent: 'Not installed yet'})] : n.version === version ? [el('span', {className: 'tag t-dim', textContent: 'Installed'})] : [])),
     el('ul', {}, ...n.items.map(t => { const m = t.match(/^(New|Fixed|Changed): (.*)$/s); return el('li', {}, ...(m ? [el('b', {textContent: m[1]}), ' ' + m[2]] : [t])); })));
-  $('#notes').replaceChildren(...notes.map(box)); $('#f-update .primary').hidden = false;
+  const now = notes.filter(n => n.available || n.version === version), old = notes.filter(n => !now.includes(n));
+  $('#notes').replaceChildren(...now.map((n, i) => box(n, !i)), ...(old.length ? [el('details', {className: 'older'}, el('summary', {}, el('b', {textContent: 'Older versions'}), ` ${old.at(-1).version} to ${old[0].version}`), el('div', {className: 'items'}, ...old.map(n => box(n, false))))] : []));
   $('#avail').textContent = fresh.length ? `Version ${fresh[0].version} is ready to install.` : last.admin.behind ? 'A small update is ready to install.' : last.admin.checked ? 'You have the newest version.' : '';
 }
+// What the installer did, kept on the server so it is still here after the page or the whole computer restarts.
+const DID = {install: 'Installed', update: 'Updated', check: 'Looked for updates', rollback: 'Went back', 'rtl-driver': 'Repaired the RTL-SDR driver', 'serial-setup': 'Set up the serial port', 'tunnel-on': 'Turned on the tunnel', 'tunnel-off': 'Turned off the tunnel', 'tunnel-forget': 'Removed the tunnel token'};
+async function drawRuns() {
+  const runs = await api('tasks'), wide = r => r.before && r.after && r.before !== r.after, busy = watchTask.busy;
+  const title = r => r.state !== 'done' ? ({update: 'Update', rollback: 'Rollback', check: 'Check for updates', install: 'Install'}[r.action] || DID[r.action] || 'System task') : r.action === 'update' && r.before && !wide(r) && r.ended - r.began < 20 ? 'Updated, no new version number' : (DID[r.action] || 'System task') + (wide(r) ? ` from ${r.before} to ${r.after}` : '');
+  const row = r => {
+    const pre = el('pre', {tabIndex: 0, textContent: 'Loading'}), copy = button('Copy', async () => { await navigator.clipboard.writeText(pre.textContent); toast('Copied'); }), took = r.ended ? r.ended - r.began : 0;
+    const box = el('details', {}, el('summary', {}, el('b', {textContent: title(r)}), ' ', ...(r.state === 'done' ? [] : [el('span', {className: 'tag t-no', textContent: r.state === 'failed' ? 'Failed' : 'Interrupted'}), ' ']), el('small', {textContent: when(r.ended || r.began) + (took > 1 ? `, took ${took < 90 ? took + ' s' : Math.round(took / 60) + ' min'}` : '')})), ...(r.message && r.state !== 'done' ? [el('p', {className: 'err', textContent: r.message})] : []), pre, el('div', {className: 'row'}, copy));
+    box.ontoggle = guard(async () => { if (!box.open || pre.done) return; pre.textContent = (await api('tasks?id=' + r.id)).text.trim() || 'Nothing was written.'; pre.done = true; pre.scrollTop = 1e9; }); return box;
+  };
+  const first = runs.slice(0, 3).map(row), rest = runs.slice(3).map(row);
+  $('#runs').replaceChildren(...first, ...(rest.length ? [el('details', {className: 'older'}, el('summary', {}, el('b', {textContent: 'Older logs'}), ` ${rest.length}`), el('div', {className: 'items'}, ...rest))] : [])); $('#runs-none').hidden = runs.length > 0;
+  if (drawRuns.open && first.length && !busy) { first[0].open = true; drawRuns.open = false; }
+}
+$('#goback').onclick = () => {
+  const b = drawAdmin.last.back, to = b.release && b.release !== drawNotes.version ? 'version ' + b.release : 'the build of ' + b.version, m = b.saved.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/), at = m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : 'before the update';
+  $('#back-when').textContent = `Channels, receivers and the other settings go back to how they were ${m ? 'on ' : ''}${at}, just before the update.`;
+  const f = openDialog('#back-dialog', `Go back to ${to}?`, async () => { drawRuns.open = true; await task('rollback'); }); f.querySelector('.primary').textContent = 'Go back';
+};
 $('#f-update').auto_update.onchange = guard(async e => { S = await api('settings', {auto_update: e.target.checked}); toast(S.auto_update ? 'Nightly updates on' : 'Nightly updates off'); });
 $('#showkey').onchange = e => $('#key-dialog form').elements.key.type = e.target.checked ? 'text' : 'password';
 for (const b of document.querySelectorAll('.signout')) b.onclick = guard(async () => { await api('logout', {}); location.reload(); });
 $('#restart').onclick = guard(async () => { await api('restart', {}); toast('Decoders restarting'); });
-$('#tunnel-off').onclick = guard(async () => { if (!confirm(last.public ? 'Turn off remote access? You are using it right now, so this page stops working. It can only be turned on again from the server\'s own network.' : 'Turn off remote access?')) return; await api('tunnel', {on: false}); watchTask(); toast('Turning off'); });
 $('#addpass').onclick = guard(async () => {
   if (last.public) { try { await createPasskey((await api('passkeys/self', {})).token, ''); } catch (e) { throw new Error(pkError(e)); } await init(); return toast('Passkey saved on this device'); }
   $('#enroll-link').value = (await api('passkeys/link', {user: me.id})).link; $('#enroll').hidden = false; $('#enroll-link').select();
@@ -416,10 +461,11 @@ function drawSettings(d) {
   $('#f-scan').hidden = !d.plan.some(p => p.hops);
   const t = d.admin.tunnel; $('#f-public').public_host.value = S.public_host;
   $('#pub-state').textContent = t === 'on' ? `Tunnel is on for https://${S.public_host}. Signing in there needs a passkey or a one-time code.` : t === 'down' ? 'The tunnel is set up but not running. Run "sudo convwatch status" on the server.' : 'Off. This is optional. ConvWatch works fully on your own network without it.';
-  $('#tunnel-off').hidden = !t || t === 'off';
-  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); $('#f-look').accent.value = S.accent; drawSettings.done = true; }
+  const pub = $('#f-public'), saved = !!d.admin.tunnel_saved, off = !t || t === 'off'; if (!watchTask.busy && drawSettings.tunnel !== t) { pub.elements.on.checked = !off; drawPublic(); drawSettings.tunnel = t; }
+  pub.token.placeholder = saved ? 'Saved. Leave blank to keep it.' : ''; $('#tunnel-forget').hidden = !off || !saved; pub.querySelector('.primary').textContent = off ? 'Turn on tunnel' : 'Save changes';
+  if (!drawSettings.done) { fill($('#f-store'), S); fill($('#f-scan'), S); fill($('#f-update'), S); fill($('#f-look'), S); lookForm.accent.value = S.accent; sameTint.checked = !S.tint; if (!S.tint) lookForm.tint.value = S.color; drawPickers(); drawSettings.done = true; }
   watchTask.v ??= d.admin.version; if (drawAdmin(d.admin)) watchTask();
 }
 
 onForm('#login', async f => { await api('login', {username: f.username.value, password: f.password.value}); f.reset(); await enter(); });
-init().then(() => { connect(); route(); try { if (sessionStorage.getItem('updated')) { sessionStorage.removeItem('updated'); toast('Update finished. What is new is listed below.'); } } catch {} }).catch(e => { if ($('#login').hidden && $('#passkey').hidden) document.body.prepend(el('p', {className: 'empty', textContent: 'Cannot reach ConvWatch: ' + e.message})); });
+init().then(() => { connect(); route(); try { if (sessionStorage.getItem('updated')) { const back = sessionStorage.getItem('updated') === 'back'; sessionStorage.removeItem('updated'); drawRuns.open = true; if (location.hash !== '#settings/updates') location.hash = 'settings/updates'; toast(back ? 'You are back on the earlier version.' : 'Update finished. What is new and the install log are on this page.'); } } catch {} }).catch(e => { if ($('#login').hidden && $('#passkey').hidden) document.body.prepend(el('p', {className: 'empty', textContent: 'Cannot reach ConvWatch: ' + e.message})); });
