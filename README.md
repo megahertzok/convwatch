@@ -226,7 +226,11 @@ Under Settings, add the key ID (KID) your radios use and the key. Use the KID, n
 box and a decimal box for the ID, and each fills in the other. Not sure of the KID? Key up once: Settings lists key IDs heard
 on the air that you have no key for. The call log shows a key's name instead of its ID once you name it.
 
-To load many keys at once, download the sample CSV from that page, fill it out and import it. ConvWatch shows what it will do
+**Key containers:** Import keys also takes an `.ekc` file from KFDtool or kfdekc. It asks for the password of the container, shows which keys
+it found, and imports the traffic keys (TEKs) after you confirm. The password is used once and not kept. KEKs are skipped, because they only
+protect other keys on their way to a radio.
+
+To load many keys at once without one, download the sample CSV from that page, fill it out and import it. ConvWatch shows what it will do
 with each line before it saves anything. Key IDs can be hex or decimal, and keys can be upper or lower case. In Excel, format
 the ID and key columns as Text first, or it will quietly damage them. Delete the file afterward, because it holds your keys.
 

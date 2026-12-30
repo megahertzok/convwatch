@@ -266,15 +266,27 @@ function keyDialog(k = {}) {
 $('#addkey').onclick = () => keyDialog();
 $('#keys-file').onchange = guard(async e => {
   const file = e.target.files[0]; if (!file) return;
-  const csv = await file.text(); e.target.value = '';
-  const {rows} = await api('keys/import', {csv}), count = r => rows.filter(x => x.result === r).length, s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  const good = rows.filter(r => ['new', 'replaced', 'renamed'].includes(r.result)).length, bad = count('error');
-  const f = openDialog('#import-dialog', 'Import keys', async () => { await api('keys/import', {csv, save: true}); toast(s(good, 'key') + ' imported'); });
-  const RESULT = {new: 'New', same: 'Already loaded', renamed: 'New name', replaced: 'Replaces the key loaded now', example: 'Example, skipped', error: ''};
-  $('#import-sum').textContent = !good ? bad ? 'Nothing to import. Fix the lines below and try again.' : count('example') === rows.length ? 'This is the sample file with nothing filled in yet.' : 'Every key in this file is already loaded.' : s(good, 'key') + ' ready to import.' + (bad ? ` ${s(bad, 'line')} with a problem will be skipped.` : '');
-  $('#import-rows').replaceChildren(...rows.map(r => el('tr', {className: r.result}, el('td', {textContent: 'Line ' + r.line}), el('td', {textContent: r.name || 'No name'}), el('td', {textContent: r.kid ? `${r.kid} (${parseInt(r.kid, 16)})` : ''}), el('td', {textContent: TYPES[r.type]?.[0] || ''}), el('td', {textContent: r.why || RESULT[r.result]}))));
-  f.querySelector('.primary').hidden = !good; f.querySelector('.primary').textContent = 'Import ' + s(good, 'key');
+  e.target.value = '';
+  if (/\.ekc$/i.test(file.name)) {
+    if (file.size > 7e5) throw new Error('That file is too large for a key container.');
+    const ekc = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(file); });
+    let rows, what; const d = $('#ekc-dialog'), f = d.querySelector('form'); f.reset(); f.querySelector('.err').textContent = ''; f.querySelector('h2').textContent = 'Open ' + file.name; f.querySelector('.cancel').onclick = () => d.close();
+    onForm(f, async () => { what = {ekc, password: f.elements.password.value}; ({rows} = await api('keys/import', what)); f.reset(); d.close(); showImport(rows, what, 'Key'); });
+    return d.showModal();
+  }
+  const csv = await file.text(), {rows} = await api('keys/import', {csv}); showImport(rows, {csv}, 'Line');
 });
+function showImport(rows, what, unit) {
+  const count = r => rows.filter(x => x.result === r).length, s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const good = rows.filter(r => ['new', 'replaced', 'renamed'].includes(r.result)).length, bad = count('error');
+  const f = openDialog('#import-dialog', 'Import keys', async () => { await api('keys/import', {...what, save: true}); toast(s(good, 'key') + ' imported'); });
+  const RESULT = {new: 'New', same: 'Already loaded', renamed: 'New name', replaced: 'Replaces the key loaded now', example: 'Example, skipped', error: ''};
+  $('#import-sum').textContent = !good ? bad ? 'Nothing to import. See why below.' : count('example') === rows.length ? 'This is the sample file with nothing filled in yet.' : 'Every key in this file is already loaded.' : s(good, 'key') + ' ready to import.' + (bad ? ` ${s(bad, unit.toLowerCase())} will be skipped, see why below.` : '');
+  $('#import-rows').replaceChildren(...rows.map(r => el('tr', {className: r.result}, el('td', {textContent: unit + ' ' + r.line}), el('td', {textContent: r.name || 'No name'}), el('td', {textContent: r.kid ? `${r.kid} (${parseInt(r.kid, 16)})` : ''}), el('td', {textContent: TYPES[r.type]?.[0] || ''}), el('td', {textContent: r.why || RESULT[r.result]}))));
+  $('#import-hint').textContent = 'Key values are never shown. ' + (what.ekc ? 'The key container itself is not kept.' : 'The file still holds your keys in plain text, so delete it when you are done.');
+  f.querySelector('.primary').hidden = !good; f.querySelector('.primary').textContent = 'Import ' + s(good, 'key');
+}
+$('#ekc-dialog').addEventListener('close', () => $('#ekc-dialog form').reset());
 $('#key-cancel').onclick = () => $('#key-dialog').close();
 $('#key-dialog').addEventListener('close', () => $('#key-dialog form').reset());
 async function drawMissing() {

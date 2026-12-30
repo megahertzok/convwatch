@@ -5,6 +5,7 @@ Newest first. ConvWatch shows this list under Settings, Updates and backup.
 ## 1.18 (not released yet)
 
 - New: choose how encryption keys are kept, under Settings, Encryption keys. As a file like before, locked with a passphrase, or in memory only so they never reach the SD card. Locked keys need the passphrase after a reboot or power cut, not after an update.
+- New: Import keys opens encrypted key containers (.ekc) from KFDtool and kfdekc, with their password.
 - Changed: the decoder's copy of the key list is now always in memory. The copies of keys in the backups that updates make are gone. Going back to an earlier version never used them.
 
 ## 1.17 (2026-12-30)

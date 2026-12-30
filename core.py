@@ -1,7 +1,7 @@
 """Shared pieces: where things live, settings, encryption keys, the database, and the live fan-out."""
-import array, csv, json, os, queue, re, sqlite3, sys, threading, wave
+import array, base64, csv, json, os, queue, re, sqlite3, sys, threading, wave
 
-import keyring
+import ekc, keyring
 
 import mmdvm, signaling
 
@@ -334,24 +334,50 @@ def import_keys(text, save):
     head = [re.sub(r"[^a-z0-9]", "", c.lower()) for c in cells(lines[0][1])]
     if not {"key", "keyvalue", "keydata"} & set(head) or not any(h.startswith(("keyid", "kid")) for h in head):
         raise Bad("The first line must name the columns, such as name,key_id_hex,key_id_decimal,type,key. Start from the sample file.")
+    return take_keys([(n, dict(zip(head, cells(x)))) for n, x in lines[1:]], csv_key, save)
+
+
+def ekc_key(k):
+    """One key of a container to (kid, label, kind, key)."""
+    if k["kek"]:
+        raise Bad("Only protects other keys while they are sent to radios. ConvWatch has no use for it.")
+    if not 0 <= k["kid"] <= 0xFFFF:
+        raise Bad("No key ID.")
+    if k["alg"] not in ekc.KINDS:
+        raise Bad(f"ConvWatch cannot use this type of key (algorithm {k['alg']:02X}).")
+    return k["kid"], k["name"][:60], ekc.KINDS[k["alg"]], clean_hex(k["key"])
+
+
+def import_ekc(file, password, save):
+    """The same for a key container. Its password is only used here and not kept."""
+    try:
+        found = ekc.read(base64.b64decode(str(file), validate=True), str(password))
+    except ValueError:
+        raise Bad("That file did not arrive in one piece. Try again.")
+    except ekc.Unreadable as e:
+        raise Bad(str(e))
+    if not found:
+        raise Bad("There are no keys in that container.")
+    return take_keys(list(enumerate(found, 1)), ekc_key, save)
+
+
+def take_keys(rows, reader, save):
     out, seen = [], {}
     with lock:
         unlocked()
         new = dict(keys)
-        for n, x in lines[1:]:
-            r = {"line": n, "name": "", "kid": "", "type": "", "result": "error", "why": ""}
+        for n, row in rows:
+            r = {"line": n, "name": (row.get("name") or row.get("label") or "")[:60], "kid": "", "type": "", "result": "error", "why": ""}
             out.append(r)
-            row = dict(zip(head, cells(x)))
-            r["name"] = (row.get("name") or row.get("label") or "")[:60]
-            if r["name"].upper().startswith("EXAMPLE"):
+            if r["name"].upper().startswith("EXAMPLE") and reader is csv_key:
                 r["result"] = "example"
                 continue
             try:
-                kid, label, kind, key = csv_key(row)
+                kid, label, kind, key = reader(row)
                 name = f"{kid:04X}"
                 r.update(kid=name, type=kind)
                 if name in seen:
-                    raise Bad(f"Line {seen[name]} already has this key ID.")
+                    raise Bad(f"{'Line' if reader is csv_key else 'Key'} {seen[name]} already has this key ID.")
                 check_key(kid, kind, key, {k: v for k, v in new.items() if k != name})
             except Bad as e:
                 r["why"] = str(e)

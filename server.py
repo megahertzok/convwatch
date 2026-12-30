@@ -1297,7 +1297,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"kid": kid})
 
     def keys_import(self, b):
-        rows, fresh = import_keys(b.get("csv", ""), bool(b.get("save")))
+        save = bool(b.get("save"))
+        rows, fresh = core.import_ekc(b["ekc"], b.get("password", ""), save) if b.get("ekc") else import_keys(b.get("csv", ""), save)
         if b.get("save") and fresh:
             radio.keys_changed()
         self.reply({"rows": rows})
