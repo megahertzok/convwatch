@@ -5,7 +5,7 @@ A channel that is both digital and analog has two decoders, and a Splitter that 
 import array, collections, json, os, re, secrets, select, socket, subprocess, threading, time
 
 import alerts, hardware, mmdvm, noise, pager, signaling, transcribe
-from core import DATA, MIXED, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
+from core import DATA, MIXED, P, REC, Bad, audio, db, have_key, keys, live, lock, log, ring, settings, write_private
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DSD = os.environ.get("CONVWATCH_DSD", "/opt/dsd-neo/bin/dsd-neo")
@@ -246,8 +246,8 @@ class Channel:
                 a += ["--tone-allow", s["tone"]]
         a += ["-o", f"udp:127.0.0.1:{self.audio_port}", "-P", "-7", self.dir, "--wav-journal", self.journal,
               "--api", str(self.api_port), "--api-token-file", self.token]
-        if keys and self.mode not in ("analog", "am"):
-            a += ["-K", P("keys.csv")]
+        if any(v["key"] for v in keys.values()) and self.mode not in ("analog", "am"):
+            a += ["-K", ring.csv]
         return a
 
     def restart(self):  # only for new keys, so the analog half carries on

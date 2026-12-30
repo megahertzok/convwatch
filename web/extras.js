@@ -367,7 +367,7 @@ $('#hp-pair').onclick = guard(async () => { if ($('#hp-pair').textContent.starts
 $('#hp-copy').onclick = guard(async () => { await navigator.clipboard.writeText($('#hp-code').value); toast('Copied'); });
 $('#hp-forget').onclick = guard(async () => { if (!confirm('Disconnect the other computer? This one writes the transcripts again.')) return; drawHelper(await api('helper/forget', {})); $('#hp-new').hidden = true; });
 $('#hp-fallback').onchange = guard(async () => drawHelper(await api('helper/set', {fallback: $('#hp-fallback').checked})));
-function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); }
+function drawExtras(d) { const lb = $('#lowbar'), k = d.keyring, bad = [...d.low.map(x => x.title), ...(k.locked ? ['The encryption keys are locked. Select here to unlock them'] : k.empty ? ['Encryption keys have to be entered again after the restart'] : [])]; lb.hidden = !bad.length; lb.textContent = bad.join('. '); lb.href = d.low.length ? '#settings/system' : '#settings/keys'; drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); }
 onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
 
 // ---- recaps by Claude

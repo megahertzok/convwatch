@@ -196,21 +196,46 @@ $('#label').onclick = labelDongles;
 // ---- keys
 const TYPES = {aes256: ['AES-256', 64], des: ['DES-OFB / DES-XL', 16], adp: ['ADP / ARC4', 10]};
 async function drawKeys() {
+  drawRing(); for (const b of ['#addkey', '#keys-file']) $(b).disabled = ring.locked; $('#keybox .file').hidden = ring.locked;
   $('#keywrap').hidden = !keys.length; $('#keys-empty').hidden = !!keys.length;
   const cell = (l, v) => { const t = el('td', {textContent: v}); t.dataset.l = l; return t; };
   $('#keys').replaceChildren(...keys.map(k => {
     const edit = el('button', {type: 'button', textContent: 'Edit'}), rm = el('button', {type: 'button', textContent: 'Remove'});
-    edit.onclick = () => keyDialog(k);
+    edit.disabled = rm.disabled = ring.locked; edit.onclick = () => keyDialog(k);
     rm.onclick = guard(async () => { if (!confirm(`Remove ${k.label || 'key ' + k.kid}? Calls using it will be muted until you enter it again.`)) return; await api('keys/remove', {kid: k.kid}); await init(); toast('Key removed'); });
-    return el('tr', {}, el('td', {textContent: k.label || 'No name'}), cell('Hex', k.kid), cell('Decimal', parseInt(k.kid, 16)), cell('Type', TYPES[k.type][0]), cell('Calls', k.calls), cell('Last', k.last ? when(k.last) : 'Never'), el('td', {}, edit, rm));
+    return el('tr', {}, el('td', {}, k.label || 'No name', ...(k.have ? [] : [el('small', {className: 'nokey', textContent: ring.locked ? 'Locked' : 'Enter it again'})])), cell('Hex', k.kid), cell('Decimal', parseInt(k.kid, 16)), cell('Type', TYPES[k.type][0]), cell('Calls', k.calls), cell('Last', k.last ? when(k.last) : 'Never'), el('td', {}, edit, rm));
   }));
 }
+// ---- how keys are kept
+let ring = {mode: 'open'};
+function drawRing() {
+  const u = $('#f-unlock'), f = $('#f-ring'); u.hidden = !ring.locked; f.hidden = ring.locked;
+  $('#unlock-why').textContent = 'Encrypted calls are logged but not heard until you unlock the keys. They lock after every reboot or power cut.' + (ring.loose ? ` ${ring.loose} restored key${ring.loose > 1 ? 's are' : ' is'} still stored without a lock until then.` : '');
+  if (!f.dirty) f.elements.mode.value = ring.mode; $('#ring-swap').hidden = !ring.swap;
+  $('#keys-lock').hidden = ring.mode === 'open' || !keys.some(k => k.have); $('#keys-lock').textContent = ring.mode === 'memory' ? 'Clear from memory now' : 'Lock now'; ringParts();
+}
+function ringParts() {
+  const f = $('#f-ring'), to = f.elements.mode.value, was = ring.mode; f.dirty = to !== was || ['current', 'passphrase', 'again'].some(n => f.elements[n].value);
+  const now = was === 'locked', fresh = to === 'locked'; $('#ring-current').hidden = !now; f.querySelectorAll('.ring-new').forEach(e => e.hidden = !fresh);
+  for (const [n, on] of [['current', now], ['passphrase', fresh], ['again', fresh]]) f.elements[n].required = on; f.elements.passphrase.disabled = f.elements.again.disabled = !fresh;
+  $('#ring-phrases').hidden = !now && !fresh; $('#ring-card').hidden = !(was === 'open' && to !== 'open');
+  const b = $('#ring-save'); b.hidden = to === was && !now; b.textContent = to !== was ? 'Save' : 'Change passphrase'; $('#ring-phrases').hidden ||= to === was && !now;
+}
+$('#f-ring').addEventListener('input', ringParts);
+onForm('#f-ring', async f => {
+  const e = f.elements; if (e.mode.value === 'locked' && e.passphrase.value !== e.again.value) throw new Error('The two new passphrases are not the same.');
+  if (e.mode.value === 'open' && !confirm('Store the keys as a file that anyone with the disk can read?')) return;
+  await api('keys/mode', {mode: e.mode.value, current: e.current.value, passphrase: e.passphrase.value}); f.reset(); f.dirty = false; await init(); toast(ring.mode === 'locked' ? 'The keys are locked with your passphrase' : ring.mode === 'memory' ? 'The keys are kept in memory only' : 'The keys are kept as a file');
+});
+onForm('#f-unlock', async f => { await api('keys/unlock', {passphrase: f.elements.passphrase.value}); f.reset(); await init(); toast('Keys unlocked'); });
+$('#keys-reset').onclick = guard(async () => { if (!confirm('Throw away the locked keys? Nobody can open them without the passphrase. You will have to enter every key again.')) return; await api('keys/reset', {}); await init(); toast('Locked keys removed'); });
+$('#keys-lock').onclick = guard(async () => { if (!confirm(ring.mode === 'memory' ? 'Clear every key from memory? You will have to enter them again.' : 'Lock the keys? Encrypted calls are muted until you type the passphrase.')) return; await api('keys/lock', {}); await init(); toast(ring.mode === 'memory' ? 'Keys cleared from memory' : 'Keys locked'); });
 // The two ID boxes always show the same number, so a wrong guess about hex or decimal is visible at once.
 function keyDialog(k = {}) {
   const d = $('#key-dialog'), f = d.querySelector('form'), e = f.elements, err = f.querySelector('.err'), editing = !!k.key || (k.kid && keys.some(x => x.kid === k.kid));
   f.reset(); err.textContent = ''; e.key.type = 'password';
   $('#key-title').textContent = editing ? 'Edit key' : 'Add key'; $('#key-another').hidden = editing;
-  $('#key-label').textContent = editing ? 'New key (leave blank to keep the current one)' : 'Key';
+  $('#key-label').textContent = editing ? k.have === false ? 'Key (it is no longer in memory)' : 'New key (leave blank to keep the current one)' : 'Key';
   if (k.kid) { e.hex.value = k.kid; e.dec.value = parseInt(k.kid, 16); e.label.value = k.label || ''; }
   if (k.type) e.type.value = k.type;
   const help = () => {
@@ -459,6 +484,7 @@ function drawAccount(d) {
   $('#pk-none').textContent = mine.length ? '' : can ? 'None yet.' : me.admin ? 'Passkeys are for the public address. Set up remote access first.' : 'Passkeys are for the public address. Sign in there with a code, or ask the administrator for a link.';
 }
 function drawSettings(d) {
+  ring = d.keyring || ring;
   last = d; drawAccount(d);
   if (!me.admin) return;
   drawExtras(d); drawChannelList(); $('#planbox').replaceChildren(...planText(d.plan, chanName)); drawReceivers(); drawKeys(); drawPeople(d);

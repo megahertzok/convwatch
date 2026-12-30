@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from core import Bad, NAME_TYPES, P, db, lock, log, q, read_json, write_private
 
 MAGIC = b"CONVWATCH-BACKUP-1\n"
-PARTS = {"settings": ["settings.json"], "keys": ["keys.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "tones.json", "claude.json", "mqtt.json"], "names": []}
+PARTS = {"settings": ["settings.json"], "keys": ["keys.json", "keyring.json"], "users": ["users.json", "passkeys.json"], "alerts": ["alerts.json", "tones.json", "claude.json", "mqtt.json"], "names": []}
 MOST = 40_000_000
 
 
@@ -52,11 +52,20 @@ def read(file, phrase):
     return json.loads(text)
 
 
+def keys_in(f, count):
+    ring = f.get("keyring.json") or {}
+    if ring.get("mode") == "locked":
+        return count(ring["names"], "key") + ", locked with their own passphrase"
+    if ring.get("mode") == "memory":
+        return count(ring["names"], "key name") + ". The keys themselves were kept in memory only"
+    return count(f.get("keys.json"), "key")
+
+
 def about(d):
     f, count = d["files"], lambda x, w: f"{len(x or [])} {w}{'' if len(x or []) == 1 else 's'}"
     s, u = f.get("settings.json") or {}, f.get("users.json") or {}
     return {"made": d["made"], "version": d["version"], "parts": {
-        "settings": f"{count(s.get('channels'), 'channel')}, {count(s.get('receivers'), 'receiver')}, watch rules and appearance", "keys": count(f.get("keys.json"), "key"),
+        "settings": f"{count(s.get('channels'), 'channel')}, {count(s.get('receivers'), 'receiver')}, watch rules and appearance", "keys": keys_in(f, count),
         "names": count([r for x in d["names"].values() for r in x], "name"), "users": f"{count(u.get('users'), 'user')}, {count(f.get('passkeys.json'), 'passkey')} and the roles",
         "alerts": count(f.get("alerts.json"), "alert destination") + (" and the Claude settings" if f.get("claude.json") else "") + (" and MQTT" if f.get("mqtt.json") else "")}}
 

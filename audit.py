@@ -5,6 +5,7 @@ Secrets never get here: a key or password that changed is only ever "changed". N
 import copy, hashlib, time
 
 import alerts, mqtt, recaps
+import core
 from core import DEFAULTS, db, keys, names, q, settings
 
 with db:
@@ -52,7 +53,7 @@ def snap(people):
         "Channel": {c["id"]: c for c in s["channels"]}, "Receiver": {r["id"]: {"name": str(r["id"]), **r} for r in s["receivers"]}, "Watch rules for": watch,
         "User": {u["id"]: {"name": u["name"], "role": role(u), "turned off": u["off"], "password": mark(u["hash"])} for u in people.users},
         "Role": {r["id"]: {k: r[k] for k in ("name", "perms", "channels", "tgs", "keys")} for r in people.all_roles()},
-        "Key": {k: {"name": f"{v['label'] or 'without a name'} ({k})", "type": v.get("type", ""), "key": mark(v["key"])} for k, v in keys.items()},
+        "Key": {k: {"name": f"{v['label'] or 'without a name'} ({k})", "type": v.get("type", ""), "key": v["key"] and mark(v["key"])} for k, v in keys.items()},
         "Alert destination": {p["id"]: {k: mark(v) if k in secret(p) | {"refresh"} else v for k, v in p.items() if k not in ("id", "renewed")} for p in alerts.places},
     }
 
@@ -81,6 +82,8 @@ def compare(a, b):
                 bits = []
                 for k in dict.fromkeys([*new, *old]):
                     x, y = old.get(k), new.get(k)
+                    if kind == "Key" and k == "key" and not (x and y):
+                        continue  # locked, unlocked or entered again, which has its own line
                     if x == y or rules and k == "name" or k == "id" or rules and k not in old and not y:
                         continue
                     n = LABELS.get(k, k.replace("_", " "))
@@ -117,7 +120,9 @@ def told(path, b, people):
         "tones": lambda: f"Saved tone pair {b.get('a')}" + (f" then {b.get('b')}" if b.get("b") else "") + f" Hz, name {str(b.get('name') or '').strip()[:60] or 'blank'}, alerts to " + ("the usual destinations" if b.get("to") is None else ", ".join(p["name"] for p in alerts.places if p["id"] in b["to"]) or "nobody"),
         "tones/remove": lambda: f"Removed the name and alerts of tone pair {alerts.tone_of(b['key'])} Hz",
         "alerts/test": lambda: "Sent a test alert", "helper/pair": lambda: "Made a pairing code for a transcript helper",
-        "helper/forget": lambda: "Disconnected the transcript helper", "helper/set": lambda: "Changed what happens when the transcript helper is offline", "transcribe/skip": lambda: "Cleared the transcript queue", "transcribe/earlier": lambda: f"Asked for transcripts of the last {count(int(b.get('hours')), 'hour')}", "claude/test": lambda: "Tested Claude recaps", "roast": lambda: "Asked Claude to comment on the report card", "recap": lambda: "Asked Claude for a recap" + (f" of incident {inc(b.get('incident'))}" if b.get("incident") else f" of {count(len(b.get('ids') or []), 'call')}"), "transcribe": lambda: f"Asked for {count(len(b.get('ids') or []), 'transcript')}",
+        "helper/forget": lambda: "Disconnected the transcript helper", "helper/set": lambda: "Changed what happens when the transcript helper is offline", "keys/unlock": lambda: "Unlocked the encryption keys", "keys/lock": lambda: "Locked the encryption keys" if core.ring.mode == "locked" else "Cleared the encryption keys from memory", "keys/reset": lambda: "Threw away the locked encryption keys",
+        "keys/mode": lambda: "Encryption keys: " + ("new passphrase" if core.ring.mode == b.get("mode") == "locked" else {"open": "kept as a file on this computer", "locked": "locked with a passphrase", "memory": "kept in memory only"}.get(b.get("mode"), "")),
+        "transcribe/skip": lambda: "Cleared the transcript queue", "transcribe/earlier": lambda: f"Asked for transcripts of the last {count(int(b.get('hours')), 'hour')}", "claude/test": lambda: "Tested Claude recaps", "roast": lambda: "Asked Claude to comment on the report card", "recap": lambda: "Asked Claude for a recap" + (f" of incident {inc(b.get('incident'))}" if b.get("incident") else f" of {count(len(b.get('ids') or []), 'call')}"), "transcribe": lambda: f"Asked for {count(len(b.get('ids') or []), 'transcript')}",
         "backup": lambda: "Downloaded a backup, with keys and users", "backup/restore": lambda: "Restored a backup: " + ", ".join(map(str, b.get("parts") or [])),
         "incidents/save": lambda: f"Changed incident {inc(b.get('id'))}" if b.get("id") else f"Started incident {str(b.get('name', '')).strip()[:80]}",
         "incidents/remove": lambda: f"Deleted incident {inc(b.get('id'))}", "incidents/drop": lambda: "Removed an entry from an incident",

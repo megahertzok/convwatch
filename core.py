@@ -1,6 +1,8 @@
 """Shared pieces: where things live, settings, encryption keys, the database, and the live fan-out."""
 import array, csv, json, os, queue, re, sqlite3, sys, threading, wave
 
+import keyring
+
 import mmdvm, signaling
 
 DATA = os.environ.get("CONVWATCH_DATA", "/var/lib/convwatch")
@@ -228,7 +230,8 @@ def clean_settings(new):
 
 
 # ---------------------------------------------------------------- keys
-keys = read_json(P("keys.json"), {})  # {"0001": {"label": str, "type": str, "key": hex}}
+ring = keyring.Ring(DATA, write_private, read_json)
+keys = ring.load()  # {"0001": {"label": str, "type": str, "key": hex, or "" while it is locked or gone}}
 KEY_TYPES = {  # name: (title, hex digits, algorithm IDs in P25 and DMR)
     "aes256": ("AES-256", 64, (0x84, 0x25)),
     "des": ("DES", 16, (0x81, 0x9F, 0x22)),  # DES-OFB and DES-XL use the same 56-bit key
@@ -244,7 +247,7 @@ def key_cells(kid, kind):
 
 def have_key(alg, kid):
     k = keys.get(f"{kid or 0:04X}")
-    return bool(k) and k.get("type", "aes256") == TYPE_OF.get(alg)
+    return bool(k and k["key"]) and k.get("type", "aes256") == TYPE_OF.get(alg)
 
 
 def clean_hex(material):
@@ -272,6 +275,7 @@ def add_key(kid_text, label, kind, material, replace):
     kid, label = int(kid_text, 16), str(label).strip()[:60]
     name = f"{kid:04X}"
     with lock:
+        unlocked()
         if replace is not None and replace not in keys:
             raise Bad("That key was removed. Add it again.")
         if name in keys and name != replace:
@@ -279,7 +283,8 @@ def add_key(kid_text, label, kind, material, replace):
         hexkey = clean_hex(material)
         if replace is not None and not hexkey:  # editing the name or ID only
             hexkey, kind = keys[replace]["key"], keys[replace].get("type", "aes256")
-        check_key(kid, kind, hexkey, {k: v for k, v in keys.items() if k != replace})
+        if hexkey or replace is None or keys[replace]["key"]:  # one that is gone from memory can still be renamed
+            check_key(kid, kind, hexkey, {k: v for k, v in keys.items() if k != replace})
         old = keys.pop(replace, None) if replace is not None else None
         keys[name] = {"label": label, "type": kind, "key": hexkey}
         save_keys()
@@ -331,6 +336,7 @@ def import_keys(text, save):
         raise Bad("The first line must name the columns, such as name,key_id_hex,key_id_decimal,type,key. Start from the sample file.")
     out, seen = [], {}
     with lock:
+        unlocked()
         new = dict(keys)
         for n, x in lines[1:]:
             r = {"line": n, "name": "", "kid": "", "type": "", "result": "error", "why": ""}
@@ -354,7 +360,7 @@ def import_keys(text, save):
             old = new.get(name)
             label = label or (old["label"] if old else "")
             new[name] = {"label": label, "type": kind, "key": key}
-            r["result"] = "new" if not old else "same" if old == new[name] else "renamed" if old["key"] == key and old.get("type", "aes256") == kind else "replaced"
+            r["result"] = "new" if not old or not old["key"] else "same" if old == new[name] else "renamed" if old["key"] == key and old.get("type", "aes256") == kind else "replaced"
             r["was"] = old["label"] if old else ""
         fresh = any(r["result"] in ("new", "replaced") for r in out)
         if save and new != keys:
@@ -367,16 +373,24 @@ def import_keys(text, save):
 def key_list():
     heard = {x["kid"]: x for x in q("SELECT kid, COUNT(*) AS calls, MAX(start) AS last FROM calls WHERE enc GROUP BY kid")}
     with lock:
-        return [{"kid": k, "label": v["label"], "type": v.get("type", "aes256"),
+        return [{"kid": k, "label": v["label"], "type": v.get("type", "aes256"), "have": bool(v["key"]),
                  "calls": heard.get(int(k, 16), {}).get("calls", 0), "last": heard.get(int(k, 16), {}).get("last")}
                 for k, v in sorted(keys.items())]
 
 
 def save_keys():
-    write_private(P("keys.json"), json.dumps(keys))
-    rows = ["keyid(hex),value0,value1,value2,value3"]
-    rows += [",".join([k] + [v["key"][i:i + 16] for i in range(0, len(v["key"]), 16)]) for k, v in sorted(keys.items())]
-    write_private(P("keys.csv"), "\n".join(rows) + "\n")
+    ring.save(keys)
+
+
+def keys_state():
+    """How keys are kept, for the web page. Never a key."""
+    return {"mode": ring.mode, "locked": ring.locked, "empty": sum(not v["key"] for v in keys.values()), "swap": ring.mode != "open" and ring.swap(),
+            "loose": len(read_json(P("keys.json"), {})) if ring.locked else 0}
+
+
+def unlocked():
+    if ring.locked:
+        raise Bad("Unlock the keys first.")
 
 
 # ---------------------------------------------------------------- database

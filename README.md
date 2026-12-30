@@ -230,9 +230,31 @@ To load many keys at once, download the sample CSV from that page, fill it out a
 with each line before it saves anything. Key IDs can be hex or decimal, and keys can be upper or lower case. In Excel, format
 the ID and key columns as Text first, or it will quietly damage them. Delete the file afterward, because it holds your keys.
 
-Keys never appear in the web page again after you save them. They are stored **unencrypted** on the server in
-`/var/lib/convwatch`, readable only by the service and root. Recordings are stored decrypted. Anyone who takes the disk
-or SD card has both.
+### How keys are kept
+
+Keys never appear in the web page again after you save them. Choose how they are stored under Settings, Encryption keys:
+
+| | On the SD card or disk | After a reboot or power cut |
+|---|---|---|
+| **As a file** (default) | Not encrypted, in `/var/lib/convwatch`, readable only by the service and root | Works by itself |
+| **Locked with a passphrase** | Encrypted with AES-256-GCM. The passphrase goes through scrypt and is never stored | Encrypted calls stay muted until an administrator types the passphrase |
+| **In memory only** | Never written, only the names and key IDs | Enter or import the keys again |
+
+Updates and restarts of ConvWatch itself do not lock or lose keys, only a reboot or power cut does. An alert goes out when that
+happens, if a destination has "This computer runs low or hot" ticked. **Lock now** does it by hand.
+
+P25 systems with a KMF (key management facility) replace their TEKs (traffic encryption keys) regularly. An encrypted call can be
+decrypted at any later time by someone who recorded the radio signal and gets hold of its TEK. In memory only leaves no such copy
+behind. ConvWatch does not receive keys over the air (OTAR), so enter or import each new TEK yourself.
+
+What this does not protect:
+
+- **Recordings and transcripts of encrypted calls are stored decrypted.** Anyone who takes the disk or SD card has them.
+- **Someone who is root while the computer runs** can read the keys from its memory. The decoder needs them there.
+- **Keys that were stored as a file before.** ConvWatch deletes them when you switch, but deleted data can sometimes be recovered from an
+  SD card. For keys that matter, change them in the radios, or start with a new card.
+- **Swap.** A computer that is low on memory may move some of it to its disk. The page warns if swap on a disk is turned on.
+- **Going back to a version before 1.18.** It cannot read locked keys, so encrypted calls are muted until you update again.
 
 ConvWatch cannot tell a wrong key from a right one. If decoded calls sound like noise, check the key.
 
@@ -534,7 +556,7 @@ Two things to know before you manage it from far away:
 - **An administrator's unlocked phone is full control.** A passkey sign-in lasts 30 days on that device. If one is lost, sign in
   somewhere else and remove its passkey, which signs it out at once.
 - **Cloudflare decrypts the traffic it carries.** It could technically see and hear whatever you open through the tunnel, and
-  read an encryption key while you type it in. The page never shows a saved key again. A backup does contain them, encrypted with your passphrase. If that bothers you, add keys on your own network.
+  read an encryption key while you type it in. The page never shows a saved key again. A backup contains keys kept as a file, encrypted with the passphrase of the backup. Locked keys stay locked in it as well, and keys kept in memory only are left out. If that bothers you, add keys on your own network.
 
 If you ever lock yourself out, run `sudo convwatch passkey` on the server, or sign in with your password on your own network.
 

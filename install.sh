@@ -313,7 +313,9 @@ bundle_try() { # Install a fresh build the way a user's computer would.
   if ldd $DSD/bin/dsd-neo $HOME_DIR/bin/cwtuner $HOME_DIR/bin/cwtones | grep "not found"; then die "Libraries are missing."; fi
 }
 
-backup() { # Before a new version first runs: settings, users, keys and the call log. Recordings are never touched.
+backup() { # Before a new version first runs: settings, users and the call log. Recordings are never touched.
+  # Going back never needed the encryption keys, so no copies of them are kept, also not those of earlier versions.
+  rm -f $BACKUP/*/keys.json $BACKUP/*/keyring.json
   [ -s $DATA/settings.json ] || return 0
   local was to
   was=$(cat $CONF/commit 2>/dev/null || git -C $SRC rev-parse -q --verify ORIG_HEAD || true)
@@ -322,7 +324,7 @@ backup() { # Before a new version first runs: settings, users, keys and the call
   say "Saving a backup"
   to=$BACKUP/$(date +%Y%m%d-%H%M%S)
   install -d -m 700 $BACKUP "$to"
-  (cd $DATA && for f in *.json password; do [ -f "$f" ] && cp -p "$f" "$to/"; done; true)
+  (cd $DATA && for f in *.json password; do [ -f "$f" ] && [ "$f" != keys.json ] && [ "$f" != keyring.json ] && cp -p "$f" "$to/"; done; true)
   python3 - "$DATA/calls.db" "$to/calls.db" <<'PY'
 import os, sqlite3, sys
 if os.path.exists(sys.argv[1]):

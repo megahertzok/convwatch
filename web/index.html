@@ -169,12 +169,24 @@
           <div id="found" class="found" aria-live="polite"></div><p class="hint">Scanning also looks for an MMDVM board on each serial port.</p></div>
       </section>
       <section data-cat="keys" data-title="Encryption keys" data-icon="key" data-admin hidden>
+        <form class="card" id="f-unlock" hidden><h2>The keys are locked</h2><p id="unlock-why"></p>
+          <div class="back"><label for="unlock-phrase">Passphrase</label><input id="unlock-phrase" name="passphrase" type="password" autocomplete="off" required><button class="primary">Unlock</button><button type="button" id="keys-reset">I lost the passphrase</button></div><p class="err" role="alert"></p></form>
         <div class="card" id="keybox"><div class="head"><h2>Encryption keys</h2><div class="row"><label class="btn file"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg>Import CSV<input type="file" id="keys-file" accept=".csv,.txt,text/csv"></label><button type="button" class="primary" id="addkey">Add key</button></div></div>
           <div class="keytable" id="keywrap"><table><thead><tr><th>Name</th><th>Key ID (hex)</th><th>Decimal</th><th>Type</th><th>Calls</th><th>Last heard</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
           <p class="hint" id="keys-empty">No keys loaded. Encrypted calls are logged but muted.</p>
           <div id="missing"></div>
-          <p class="hint">A saved key is never shown again. Keys are stored unencrypted on the server. DMR basic privacy uses a key number, which you set on the channel itself.</p>
+          <p class="hint">A saved key is never shown again. DMR basic privacy uses a key number, which you set on the channel itself.</p>
           <p class="hint">Have a lot of keys? <a href="convwatch-keys-sample.csv" download>Download the sample CSV</a>, fill it out, and import it.</p></div>
+        <form class="card" id="f-ring"><div class="head"><h2>How keys are kept</h2><button type="button" id="keys-lock">Lock now</button></div>
+          <div class="ways"><label class="check"><input type="radio" name="mode" value="open"><span><b>As a file</b><small>Works by itself after a power cut. Someone who takes the SD card or disk has the keys.</small></span></label>
+            <label class="check"><input type="radio" name="mode" value="locked"><span><b>Locked with a passphrase</b><small>Encrypted on the disk. After a reboot or power cut, encrypted calls stay muted until an administrator types the passphrase here. Updates do not lock them.</small></span></label>
+            <label class="check"><input type="radio" name="mode" value="memory"><span><b>In memory only</b><small>Never written to the disk. After a reboot or power cut you enter or import them again. Names and key IDs stay. Fits traffic keys that a KMF replaces regularly.</small></span></label></div>
+          <div class="grid" id="ring-phrases"><label id="ring-current">Passphrase now <input name="current" type="password" autocomplete="off"></label><label class="ring-new">New passphrase (12 characters or more) <input name="passphrase" type="password" minlength="12" autocomplete="new-password"></label><label class="ring-new">New passphrase again <input name="again" type="password" autocomplete="new-password"></label></div>
+          <p class="hint ring-new">Nobody can open the keys without the passphrase, not even you. Keep it in a password manager, away from this computer.</p>
+          <p class="hint" id="ring-card">Keys that were on the SD card or disk before can sometimes still be recovered from it, even after ConvWatch deletes them. For keys that matter, change them in the radios after switching, or start with a new card.</p>
+          <p class="hint warn" id="ring-swap" hidden>This computer can move memory to its disk when it runs low (swap). Turn swap off, or use zram, if keys must never touch the disk.</p>
+          <p class="hint">This protects the keys, not what was heard. Recordings and transcripts of encrypted calls are stored decrypted. Someone who is root on this computer while it runs can still reach the keys.</p>
+          <p class="err" role="alert"></p><button class="primary" id="ring-save">Save</button></form>
       </section>
       <section data-cat="people" data-title="Users and roles" data-icon="users" data-admin hidden>
         <div class="card"><div class="head"><h2>Users</h2><button type="button" class="primary" id="adduser">Add user</button></div><div id="userlist" class="items"></div>

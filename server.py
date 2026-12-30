@@ -5,7 +5,7 @@ Two listeners: HTTPS on the local network (username and password), and plain HTT
 (passkeys and one-time codes only, with no access to keys, users or system tasks). Keys, settings, recordings and the call
 log live in the data directory, never in the source tree. See radio.py for receiving, users.py for who may do what.
 """
-import base64, collections, csv, hashlib, io, json, os, re, secrets, shutil, signal, socket, ssl, sys, tempfile, threading, time, wave
+import base64, collections, csv, hashlib, io, json, os, re, resource, secrets, shutil, signal, socket, ssl, sys, tempfile, threading, time, wave
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -445,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/radios/remove": ("names", "radios_remove"), "/api/recordings/delete": ("admin", "bulk_delete"),
             "/api/calls/delete": ("admin", "delete_call"), "/api/restart": ("admin", "restart"), "/api/logo": ("admin", "save_logo"),
             "/api/codes/new": ("admin", "code_new"), "/api/codes/cancel": ("admin", "code_cancel"),
-            "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/keys/import": ("admin", "keys_import"), "/api/admin": ("admin", "admin"),
+            "/api/keys/add": ("admin", "key_add"), "/api/keys/remove": ("admin", "key_remove"), "/api/keys/import": ("admin", "keys_import"), "/api/keys/unlock": ("admin", "keys_unlock"), "/api/keys/lock": ("admin", "keys_lock"), "/api/keys/mode": ("admin", "keys_mode"), "/api/keys/reset": ("admin", "keys_reset"), "/api/admin": ("admin", "admin"),
             "/api/probe": ("admin", "probe"), "/api/dongles": ("admin", "dongles"), "/api/dongles/serial": ("admin", "dongle_serial"),
             "/api/dongles/finish": ("admin", "dongles_finish"), "/api/tunnel": ("admin", "tunnel"), "/api/passkeys/link": ("admin", "passkey_link"),
             "/api/users": ("admin", "user_save"), "/api/users/remove": ("admin", "user_remove"), "/api/users/signout": ("admin", "user_signout"),
@@ -592,7 +592,7 @@ class Handler(BaseHTTPRequestHandler):
                     "limited": users.limited(self.role), "password": bool(me["hash"]), "style": me.get("style", "classic"), "recaps": recaps.conf["on"], "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
         if boss:
-            d.update(tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
+            d.update(keyring=core.keys_state(), tones={"pl": core.PL_TONES, "dpl": core.DPL_CODES}, admin=admin_info(), roles=people.all_roles(), perms=users.PERMS, codes=codes.active(),
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
@@ -1304,11 +1304,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def key_remove(self, b):
         with lock:
+            core.unlocked()
             if keys.pop(str(b.get("kid")), None) is None:
                 raise Bad("That key is already gone.")
             save_keys()
         radio.keys_changed()
         self.reply({"ok": True})
+
+    def phrase_opens(self, phrase, use):
+        """Try a passphrase, but not endlessly."""
+        people.guard("keys")
+        try:
+            return use(str(phrase))
+        except core.keyring.Wrong:
+            people.miss("keys")
+            raise Bad("That is not the passphrase of the keys.")
+
+    def keys_unlock(self, b):
+        with lock:
+            if not core.ring.locked:
+                raise Bad("The keys are not locked.")
+            self.phrase_opens(b.get("passphrase", ""), lambda p: core.ring.unlock(p, keys))
+        radio.keys_changed()
+        self.reply(core.keys_state())
+
+    def keys_lock(self, _):
+        with lock:
+            if core.ring.mode == "open":
+                raise Bad("Choose a passphrase or memory only first.")
+            core.unlocked()
+            core.ring.forget(keys)
+        radio.keys_changed()
+        self.reply(core.keys_state())
+
+    def keys_mode(self, b):
+        mode, phrase = b.get("mode"), str(b.get("passphrase", ""))
+        if mode not in core.keyring.MODES:
+            raise Bad("Choose how to keep the keys.")
+        with lock:
+            core.unlocked()
+            if mode == "locked" and len(phrase) < 12:
+                raise Bad("Use a passphrase of at least 12 characters. A few random words work well.")
+            if core.ring.mode == "locked":  # someone at an open page must not be able to take the lock off
+                self.phrase_opens(b.get("current", ""), core.ring.test)
+            core.ring.change(mode, phrase, keys)
+        self.reply(core.keys_state())
+
+    def keys_reset(self, _):
+        with lock:
+            if not core.ring.locked:
+                raise Bad("The keys are not locked.")
+            core.ring.reset(keys)
+        radio.keys_changed()
+        self.reply(core.keys_state())
 
     def save_name(self, b):
         t = b.get("type")
@@ -1653,7 +1701,13 @@ def main():
             return command(sys.argv[1:])
         except Bad as e:
             sys.exit(str(e))
-    save_keys()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a crash of this program or a decoder must not write its memory to the disk
+    try:
+        save_keys()
+    except OSError as e:  # without a place in memory protected keys stay out of reach, but the rest must run
+        log("keys:", repr(e))
+        core.ring.secret = None
+        keys.update({k: {**v, "key": ""} for k, v in keys.items()})
     radio.tidy_journals()
     srv = Server(("0.0.0.0", PORT), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1666,6 +1720,9 @@ def main():
     radio.modem.start()
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
+    if any(not v["key"] for v in keys.values()):
+        alerts.send("health", "Encryption keys are locked" if core.ring.locked else "Encryption keys have to be entered again",
+                    "This computer restarted. Encrypted calls are logged but not heard until an administrator " + ("unlocks the keys" if core.ring.locked else "enters the keys") + " under Settings, Encryption keys.")
     mqtt.start(radio.status, radio.trouble, radio.active, radio.alarms)
     for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, noise.loop, recaps.loop, health.loop):
         threading.Thread(target=fn, daemon=True).start()

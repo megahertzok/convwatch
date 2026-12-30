@@ -2,6 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.18 (not released yet)
+
+- New: choose how encryption keys are kept, under Settings, Encryption keys. As a file like before, locked with a passphrase, or in memory only so they never reach the SD card. Locked keys need the passphrase after a reboot or power cut, not after an update.
+- Changed: the decoder's copy of the key list is now always in memory. The copies of keys in the backups that updates make are gone. Going back to an earlier version never used them.
+
 ## 1.17 (2026-12-30)
 
 - New: noise cleanup for recordings of AM and analog channels, off until you tick a channel under Settings, Noise cleanup. An AI filter (DeepFilterNet3) turns down the hiss on this computer, and no audio leaves it. The original recording is always kept, and a button in the player switches between the two. Listen live is not cleaned. The speed on a Raspberry Pi has not been measured yet; the page shows it.
