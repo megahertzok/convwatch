@@ -370,7 +370,8 @@ recording is what counts. **Length** decides how much is written: to fit the con
 
 ## Watch rules and alerts
 
-Under Settings, Watch, each channel has its own rules, and any talkgroup can differ from its channel:
+Settings, Watch has one part per rule. Tick the channels it should count for, and save the whole page at once. Any talkgroup can
+have an exception that wins over its channel:
 
 - **Encryption watchdog:** calls must be encrypted, encrypted with one certain key, or clear. Leave it off where it does not matter.
 - **Unknown radios:** flags radios that have no name yet. Name one and its flags go away.
@@ -406,7 +407,7 @@ only heard over P25 can be listed a step off. Correct it from your pager list wh
 pairs whose tones are next to each other can be mixed up over P25, and a pair whose own two tones are less than about 7 percent apart is not
 recognized there. In a test with simulated P25 pages, 23 of 24 were found. It has not been checked with real radios.
 
-**The silence alarm** is set per channel under Watch, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
+**The silence alarm** is under Watch. Tick a channel and enter the hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
 ## Home Assistant and MQTT (optional)

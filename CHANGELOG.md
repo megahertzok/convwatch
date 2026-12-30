@@ -2,6 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.17 (not released yet)
+
+- Changed: the Watch and Transcripts pages are grouped by what they do, with a checkbox per channel, instead of one block per channel. Each page has one Save button that stays in reach, says when something is not saved yet, and can undo your changes. Rules you already made are kept.
+- Changed: talkgroups that differ from their channel are now one list per page, called Talkgroup exceptions.
+
 ## 1.16.1 (2026-12-30)
 
 - Fixed: with a "P25 and analog" or "DMR and analog" channel, adding another channel after it could stop the receiver with "Address already in use". This came with 1.15. Settings and recordings are not affected.

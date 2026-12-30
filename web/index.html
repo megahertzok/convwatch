@@ -183,27 +183,27 @@
           <p class="hint">A role decides what its people can hear and change. Changes count at once, even for someone already signed in.</p></div>
       </section>
       <section data-cat="watch" data-title="Watch" data-icon="eye" data-admin hidden>
-        <div class="card"><h2>Watch</h2>
-          <ul class="tips"><li>The encryption watchdog flags calls that break the rule you set, such as a radio talking in the clear on an encrypted talkgroup.</li>
-          <li>An unknown radio is one without a name under Radios. Name it and the flag goes away.</li>
-          <li>Hearing radios from all over the world, such as on a linked ham repeater? Tick "Keep new radio IDs off the Radios list". The calls still show who talked, and a radio you name is listed.</li>
-          <li>The silence alarm tells you when nothing at all was heard on a channel for that long. Tick "A channel has gone silent" for a destination under <a href="#settings/alerts">Alerts</a>.</li></ul>
-          <p class="hint">Flags show in the call list and in Reports. To be told right away, add a destination under <a href="#settings/alerts">Alerts</a>.</p></div>
-        <div id="watch-list"></div>
-        <form id="f-words" class="card"><h2>Keywords</h2><label>Flag a call when its transcript has one of these, one per line <textarea name="keywords" rows="4" placeholder="mayday&#10;evac*&#10;10-33&#10;Main Street"></textarea></label>
-          <p class="hint">Whole words only. A star stands for any ending, so evac* also finds evacuate. This works only where <a href="#settings/transcripts">transcripts</a> are turned on, and a word the computer misheard is missed. To get a message, tick Keywords in transcripts for a destination under Alerts.</p>
-          <p class="err" role="alert"></p><button class="primary">Save</button></form>
+        <form id="f-watch" class="card board"><div class="lead"><h2>Watch</h2><p>What ConvWatch should look out for, and on which channels. Flags show in the call list and in Reports. To get a message too, add a destination under <a href="#settings/alerts">Alerts</a>.</p></div>
+          <p class="hint nochan" hidden>Add a channel under <a href="#settings/channels">Channels</a> first.</p>
+          <div class="fn"><div class="about"><h3>Encryption watchdog</h3><p class="hint">Flags calls that break the rule you pick, such as a radio talking in the clear on an encrypted channel. For P25 and DMR.</p></div><div class="picks-ch" data-fn="enc"></div></div>
+          <div class="fn"><div class="about"><h3>Flag unknown radios</h3><p class="hint">An unknown radio has no name under <a href="#radios">Radios</a>. Name it and the flag goes away.</p></div><div class="picks-ch" data-fn="unknown"></div></div>
+          <div class="fn"><div class="about"><h3>Keep new radio IDs off the Radios list</h3><p class="hint">For a linked ham repeater with radios from all over the world. Calls still show who talked, and a radio you name is listed.</p></div><div class="picks-ch" data-fn="skip"></div></div>
+          <div class="fn"><div class="about"><h3>Silence alarm</h3><p class="hint">Tells you when nothing at all was heard for that long. Tick "A channel has gone silent" for a destination under <a href="#settings/alerts">Alerts</a>.</p></div><div class="picks-ch" data-fn="quiet"></div></div>
+          <div class="fn diff"><div class="about"><h3>Talkgroup exceptions</h3><p class="hint">Give one talkgroup its own rule. It wins over what you ticked for its channel.</p></div><div class="excs"></div></div>
+          <div class="fn"><div class="about"><h3>Keywords</h3><p class="hint">Flags a call when its transcript has one of these, one per line. Whole words only. A star stands for any ending, so evac* also finds evacuate. Works where <a href="#settings/transcripts">transcripts</a> are on, and a misheard word is missed.</p></div><textarea name="keywords" rows="5" aria-label="Keywords, one per line" placeholder="mayday&#10;evac*&#10;10-33&#10;Main Street"></textarea></div>
+          <div class="savebar"><p class="err" role="alert"></p><span class="unsaved" role="status"></span><button type="button" class="undo" hidden>Undo changes</button><button class="primary">Save</button></div></form>
       </section>
       <section data-cat="transcripts" data-title="Transcripts" data-icon="text" data-admin hidden>
-        <div class="card"><h2>Transcripts</h2><p>Turns what was said into text you can read and search. Written on this computer, and audio is never sent out. Expect mistakes, and never rely on one for anything that matters.</p></div>
-        <div id="text-list"></div>
-        <p id="text-off" class="card hint" hidden>Turn on transcripts for a channel above to see the queue, the speech model and the option to use another computer. Anything you set there before is kept.</p>
+        <form id="f-texts" class="card board"><div class="lead"><h2>Transcripts</h2><p>Turns what was said into text you can read and search. Written on this computer, and audio is never sent out. Expect mistakes, and never rely on one for anything that matters.</p></div>
+          <p class="hint nochan" hidden>Add a channel under <a href="#settings/channels">Channels</a> first.</p>
+          <div class="fn"><div class="about"><h3>Make transcripts</h3><p class="hint">English only. A transcript stays as long as its call is in the log.</p></div><div class="picks-ch" data-fn="text"></div></div>
+          <div class="fn"><div class="about"><h3>Recap with Claude</h3><p class="hint">Sends the transcripts of these channels to Anthropic for a short summary. Set up under <a href="#settings/claude">Claude</a>.</p></div><div class="picks-ch" data-fn="recap"></div></div>
+          <div class="fn diff"><div class="about"><h3>Talkgroup exceptions</h3><p class="hint">Turn one talkgroup on or off. It wins over what you ticked for its channel.</p></div><div class="excs"></div></div>
+          <div class="fn later"><div class="about"><h3>Speech model</h3><p class="hint">A better model makes fewer mistakes and takes longer.</p></div><select name="speech_model" aria-label="Speech model"><option value="tiny">Fast, more mistakes (32 MB)</option><option value="base">Balanced (60 MB)</option><option value="small">Best, needs a fast computer (190 MB)</option></select></div>
+          <div class="fn later"><div class="about"><h3>Words to expect</h3><p class="hint">Helps with words it would not know. Names of your radios and talkgroups are already given to it.</p></div><input name="speech_words" maxlength="300" aria-label="Words to expect" placeholder="Street names, 10-codes, unit types"></div>
+          <p id="text-off" class="hint" hidden>Tick a channel to choose the speech model. After saving, the queue and the option to use another computer show here too. Anything you set there before is kept.</p>
+          <div class="savebar"><p class="err" role="alert"></p><span class="unsaved" role="status"></span><button type="button" class="undo" hidden>Undo changes</button><button class="primary">Save</button></div></form>
         <div id="tq-settings" class="card tq"></div>
-        <form id="f-speech" class="card"><h2>How transcripts are made</h2>
-          <div class="grid"><label>Speech model <select name="speech_model"><option value="tiny">Fast, more mistakes (32 MB)</option><option value="base">Balanced (60 MB)</option><option value="small">Best, needs a fast computer (190 MB)</option></select></label>
-          <label>Words to expect <input name="speech_words" maxlength="300" placeholder="Street names, 10-codes, unit types"></label></div>
-          <p class="hint">Names of your radios and talkgroups are already given to it. English only. A transcript stays as long as its call is in the log.</p>
-          <p class="err" role="alert"></p><button class="primary">Save</button></form>
         <div class="card" id="helper"><h2>Transcribe on another computer (optional)</h2>
           <p class="hint">A faster computer at home can write the transcripts, so this one does not have to. It connects to this computer and fetches the audio over your own network. It costs nothing and nothing goes to the internet.</p>
           <p id="hp-state"></p>

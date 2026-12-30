@@ -83,52 +83,87 @@ function reportCard(rows, from, to) {
 }
 rf.oninput = () => guard(loadReport)(); rf.onsubmit = e => e.preventDefault(); $('#rep-print').onclick = () => { const was = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; print(); document.documentElement.dataset.theme = was; };
 
-// ---- what to watch for, per channel and talkgroup
+// ---- what to watch for: one section per function, a checkbox per channel, one Save per page
 const opt = (v, t) => el('option', {value: v, textContent: t});
-const encOptions = () => [opt('', "Don't check"), opt('enc', 'Must be encrypted, any key'), ...keys.map(k => opt('kid:' + k.kid, 'Must be encrypted with ' + (k.label || 'key ' + k.kid))), opt('clear', 'Must be clear')];
-// Watch and Transcripts are two pages over one set of rules. Each one shows its own fields and leaves the rest of a rule as it is.
-async function drawRules(list, own, note, build) {
-  const box = $(list); if (box.contains(document.activeElement) && box.dirty) return;
-  box.dirty = false; const heard = await api('talkgroups');
-  box.replaceChildren(...S.channels.map(c => {
-    const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = !['analog', 'am'].includes(c.mode), f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
-    const tick = (k, t) => { const i = el('input', {type: 'checkbox', checked: !!w[k]}); return [() => i.checked, el('label', {className: 'check'}, i, ' ' + t)]; };
-    const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return [() => s.value ? s.value === '1' : undefined, s]; };
-    const encPick = (v, same) => { const s = el('select', {}, ...(same ? [opt('same', 'Same')] : []), ...encOptions()); v ??= same ? 'same' : ''; if (![...s.options].some(o => o.value === v)) s.append(opt(v, 'Must be encrypted with key ' + v.slice(4))); s.value = v; return [() => s.value === 'same' ? undefined : s.value, s]; };
-    const {top, cols} = build({c, w, voice, tick, three, encPick});
-    function row(id, r = {}) {
-      const known = heard.find(t => String(t.id) === String(id)) || names.tg[id], pick = el('select', {}, ...(id && !known ? [opt(id, id)] : []), opt('', 'Choose a talkgroup'), ...[...new Set([...heard.map(t => t.id), ...Object.keys(names.tg).map(Number)])].sort((a, b) => a - b).map(t => opt(t, names.tg[t] ? `${names.tg[t]} (${t})` : t)), opt('other', 'Another ID'));
-      const other = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', hidden: true}), rm = el('button', {type: 'button', textContent: 'Remove'}), parts = cols(r);
-      pick.value = id || ''; pick.onchange = () => { other.hidden = pick.value !== 'other'; if (!other.hidden) other.focus(); };
-      const line = el('div', {className: 'tgrule'}, el('label', {}, 'Talkgroup', pick, other), ...parts.map(([, , t, e]) => el('label', {}, t, e)), rm); rm.onclick = () => { line.remove(); box.dirty = true; };
-      line.value = () => { const i = pick.value === 'other' ? other.value.trim() : pick.value; if (!i) throw new Error('Choose a talkgroup for every row, or remove the row.'); return [i, Object.fromEntries(parts.map(([k, get]) => [k, get()]).filter(([, v]) => v !== undefined))]; };
-      return line;
+const encOptions = v => { const o = [opt('enc', 'Must be encrypted, any key'), ...keys.map(k => opt('kid:' + k.kid, 'Must be encrypted with ' + (k.label || 'key ' + k.kid))), opt('clear', 'Must be clear')]; if (v && !o.some(x => x.value === v)) o.push(opt(v, 'Must be encrypted with key ' + v.slice(4))); return o; };
+const voiceOf = c => !['analog', 'am'].includes(c.mode);
+// on: the channels it can work on. detail: what a ticked channel still has to say. tg: its name in a talkgroup exception.
+const FNS = {
+  enc: {on: voiceOf, tg: 'Encryption', detail: (c, v) => { const s = el('select', {ariaLabel: `${c.name}: calls must be`}, ...encOptions(v)); s.value = v || 'enc'; return [s, () => s.value, s]; }, off: ''},
+  unknown: {on: c => c.mode !== 'am', tg: 'Flag unknown radios'}, skip: {on: c => c.mode !== 'am', tg: 'Keep IDs off the list'},
+  quiet: {on: () => true, detail: (c, v) => { const i = el('input', {type: 'number', min: 0.25, max: 720, step: 0.25, required: true, value: v || 4, ariaLabel: `${c.name}: hours of silence`}); return [el('span', {className: 'hours'}, 'after', i, 'hours'), () => +i.value, i]; }, off: 0},
+  text: {on: () => true, tg: 'Transcripts'}, recap: {on: () => true, tg: 'Recap with Claude'}};
+// Watch and Transcripts are two pages over one set of rules. Each one changes only its own fields and leaves the rest of a rule as it is.
+function board(sel, {fns, extra, live, done}) {
+  const f = $(sel), more = el('button', {type: 'button', textContent: 'Add an exception'}), excs = f.querySelector('.excs'); let get = {}, was = '', heard = [], own = [];
+  function drawFn(k) {
+    const box = f.querySelector(`[data-fn=${k}]`), fn = FNS[k], chans = S.channels.filter(fn.on), all = box.parentElement.querySelector('.all') || el('button', {type: 'button', className: 'all'}), ticks = [];
+    box.parentElement.hidden = !own.includes(k) || !chans.length; get[k] = {};
+    box.classList.toggle('detail', !!fn.detail);
+    box.replaceChildren(...chans.map(c => {
+      const v = (S.watch[c.id] || {})[k], t = el('input', {type: 'checkbox', checked: !!v}), [more, val, field] = fn.detail?.(c, v) || []; ticks.push(t);
+      const show = () => { if (more) more.hidden = field.disabled = !t.checked; }; t.show = show; t.onchange = show; show();
+      get[k][c.id] = () => t.checked ? val ? val() : true : fn.off ?? false;
+      return el('div', {}, el('label', {className: 'check'}, t, el('span', {textContent: c.name})), ...(more ? [more] : []));
+    }));
+    all.hidden = chans.length < 3; box.previousElementSibling.append(all);
+    all.sync = () => { all.textContent = ticks.every(t => t.checked) ? 'Untick all' : 'Tick all'; all.ariaLabel = `${all.textContent} channels: ${box.previousElementSibling.querySelector('h3').textContent}`; };
+    all.onclick = () => { const on = !ticks.every(t => t.checked); for (const t of ticks) { t.checked = on; t.show(); } changed(); }; all.sync();
+  }
+  function exception(chan, id, k, v) {
+    const chans = S.channels.filter(voiceOf), can = own.filter(x => FNS[x].tg), ids = [...new Set([...heard.map(t => t.id), ...Object.keys(names.tg).map(Number), ...(id ? [+id] : [])])].sort((a, b) => a - b);
+    const ch = el('select', {}, ...chans.map(c => opt(c.id, c.name))), pick = el('select', {}, opt('', 'Choose one'), ...ids.map(t => opt(t, names.tg[t] ? `${names.tg[t]} (${t})` : t)), opt('other', 'Another ID')), other = el('input', {inputMode: 'numeric', placeholder: 'Talkgroup ID', ariaLabel: 'Talkgroup ID', hidden: true});
+    const what = el('select', {}, ...can.map(x => opt(x, FNS[x].tg))), how = el('select'), rm = el('button', {type: 'button', textContent: 'Remove'});
+    const choices = v => { how.replaceChildren(...(what.value === 'enc' ? [...encOptions(v), opt('', "Don't check")] : [opt('1', 'Yes'), opt('0', 'No')])); if (v !== undefined) how.value = typeof v === 'boolean' ? v ? '1' : '0' : v; };
+    if (chan) ch.value = chan; pick.value = id || ''; if (k) what.value = k; choices(v);
+    pick.onchange = () => { other.hidden = pick.value !== 'other'; if (!other.hidden) other.focus(); }; what.onchange = () => choices();
+    const cell = (t, ...e) => el('label', {}, el('span', {textContent: t}), ...e), line = el('div', {className: 'exc'}, ...(chans.length > 1 ? [cell('Channel', ch)] : []), cell('Talkgroup', pick, other), ...(can.length > 1 ? [cell('What', what)] : []), cell(can.length > 1 ? 'Setting' : FNS[can[0]].tg, how), rm);
+    line.style.setProperty('--n', line.children.length - 1);
+    rm.onclick = () => { line.remove(); changed(); more.focus(); };
+    line.value = () => [ch.value, pick.value === 'other' ? other.value.trim() : pick.value, what.value, what.value === 'enc' ? how.value : how.value === '1'];
+    return line;
+  }
+  const lines = () => [...excs.children].map(e => e.value());
+  const state = () => JSON.stringify([own.map(k => Object.entries(get[k]).map(([i, g]) => [i, g()])), lines(), ...[...f.elements].filter(e => e.name).map(e => e.value)]);
+  function changed() {
+    f.dirty = state() !== was; f.querySelector('.unsaved').textContent = f.dirty ? 'Not saved yet' : ''; f.querySelector('.undo').hidden = !f.dirty; f.querySelector('.err').textContent = '';
+    f.querySelectorAll('.all').forEach(a => a.sync()); live?.(f, k => Object.values(get[k] || {}).some(g => g()) || lines().some(([, , w, v]) => w === k && v));
+  }
+  async function draw(force) {
+    if (f.dirty && !force) return; // what someone is still editing stays put
+    heard = await api('talkgroups'); if (f.dirty && !force) return;
+    own = fns(); get = {}; for (const k of f.querySelectorAll('[data-fn]')) drawFn(k.dataset.fn);
+    f.querySelector('.nochan').hidden = S.channels.length > 0; f.querySelector('.diff').hidden = !S.channels.some(voiceOf);
+    excs.replaceChildren(...S.channels.filter(voiceOf).flatMap(c => Object.entries(S.watch[c.id]?.tgs || {}).flatMap(([id, r]) => own.filter(k => k in r && FNS[k].tg).map(k => exception(c.id, id, k, r[k])))));
+    extra.fill(f); was = state(); changed();
+  }
+  excs.after(more); more.onclick = () => { const e = exception(); excs.append(e); e.querySelector('select').focus(); changed(); };
+  f.addEventListener('input', changed); f.addEventListener('change', changed); f.querySelector('.undo').onclick = guard(() => draw(true));
+  onForm(sel, async () => {
+    const rules = {}, seen = new Set();
+    for (const c of S.channels) {
+      const old = S.watch[c.id] || {}, r = {...old, tgs: {}};
+      for (const k of own) if (get[k][c.id]) r[k] = get[k][c.id]();
+      for (const [i, t] of Object.entries(old.tgs || {})) { const rest = Object.fromEntries(Object.entries(t).filter(([k]) => !voiceOf(c) || !own.includes(k))); if (Object.keys(rest).length) r.tgs[i] = rest; }
+      rules[c.id] = r;
     }
-    const more = el('button', {type: 'button', textContent: 'Add a talkgroup'}); more.onclick = () => { rows.append(row()); box.dirty = true; };
-    rows.append(...Object.entries(w.tgs).filter(([, r]) => own.some(k => k in r)).map(([i, r]) => row(i, r)));
-    f.append(el('h2', {textContent: c.name}), el('div', {className: 'grid'}, ...top.map(t => t[2])), ...(voice ? [el('p', {className: 'hint', textContent: note}), rows, more] : []), el('p', {className: 'err'}), el('button', {className: 'primary', textContent: 'Save'}));
-    f.oninput = () => box.dirty = true;
-    onForm(f, async () => {
-      const rest = r => Object.fromEntries(Object.entries(r).filter(([k]) => !own.includes(k))), now = {tgs: {}, ...S.watch[c.id]}, tgs = {};
-      for (const [i, r] of Object.entries(now.tgs)) if (Object.keys(rest(r)).length) tgs[i] = rest(r);
-      for (const [i, r] of [...rows.children].map(b => b.value())) tgs[i] = {...tgs[i], ...r};
-      await api('watch', {chan: c.id, rule: {...now, ...Object.fromEntries(top.map(([k, get]) => [k, get()])), tgs}}); box.dirty = false; toast(c.name + ' saved'); await init(); await refreshSettings();
-    });
-    return f;
-  }), ...(S.channels.length ? [] : [el('p', {className: 'hint', textContent: 'Add a channel first.'})]));
+    for (const [c, id, k, v] of lines()) {
+      if (!id) throw new Error('Choose a talkgroup for every exception, or remove the row.');
+      if (seen.has(c + ' ' + +id + k)) throw new Error(`Talkgroup ${id} has two exceptions for "${FNS[k].tg}". Remove one.`);
+      seen.add(c + ' ' + +id + k); if (rules[c]) rules[c].tgs[id] = {...rules[c].tgs[id], [k]: v};
+    }
+    S = await api('watch', {rules, ...extra.read(f)}); toast(done); await init(); await draw(true); await refreshSettings();
+  });
+  return draw;
 }
-const SAME = 'Talkgroups that should be treated differently. Same means the same as the channel.';
-const drawWatch = () => drawRules('#watch-list', ['enc', 'unknown', 'skip', 'quiet'], SAME, ({w, voice, tick, three, encPick}) => {
-  const quiet = el('input', {type: 'number', min: 0, max: 720, step: 0.25, value: w.quiet || '', placeholder: 'Off'}), [enc, encS] = encPick(w.enc);
-  return {top: [...(voice ? [['enc', enc, el('label', {}, 'Encryption watchdog', encS)]] : []), ['unknown', ...tick('unknown', 'Flag unknown radios')], ['skip', ...tick('skip', 'Keep new radio IDs off the Radios list')], ['quiet', () => quiet.value || 0, el('label', {}, 'Alert after hours of silence', quiet)]],
-    cols: r => { const e = encPick(r.enc, true), u = three(r.unknown), k = three(r.skip); return [['enc', e[0], 'Encryption', e[1]], ['unknown', u[0], 'Flag unknown radios', u[1]], ['skip', k[0], 'Keep IDs off the list', k[1]]]; }};
-});
-const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)) || last.alerts.some(p => p.on && p.tone_words && !p.short);
-const drawTexts = async () => {
-  const cl = last.claude.on; for (const e of ['#tq-settings', '#f-speech', '#helper']) $(e).hidden = !textOn(); $('#text-off').hidden = textOn() || !S.channels.length;
-  await drawRules('#text-list', cl ? ['text', 'recap'] : ['text'], SAME, ({tick, three}) => ({top: [['text', ...tick('text', 'Make transcripts')], ...(cl ? [['recap', ...tick('recap', 'Recap with Claude')]] : [])],
-    cols: r => { const t = three(r.text), c = three(r.recap); return [['text', t[0], 'Transcripts', t[1]], ...(cl ? [['recap', c[0], 'Recap with Claude', c[1]]] : [])]; }}));
-};
+const drawWatch = board('#f-watch', {fns: () => ['enc', 'unknown', 'skip', 'quiet'], done: 'Watch settings saved',
+  extra: {fill: f => { f.keywords.value = S.keywords.join('\n'); }, read: f => ({keywords: f.keywords.value.split(/[\n,]+/)})}});
+const wordsOn = () => last.alerts.some(p => p.on && p.tone_words && !p.short); // the words after a tone-out need the speech model too
+const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)) || wordsOn();
+const drawTextForm = board('#f-texts', {fns: () => last.claude.on ? ['text', 'recap'] : ['text'], done: 'Transcript settings saved',
+  extra: {fill: f => fill(f, S), read},
+  live: (f, any) => { const on = any('text') || any('recap') || wordsOn(); f.querySelectorAll('.later').forEach(e => e.hidden = !on); $('#text-off').hidden = on || !S.channels.length; }});
+const drawTexts = async () => { for (const e of ['#tq-settings', '#helper']) $(e).hidden = !textOn(); await drawTextForm(); };
 
 // ---- paging tones: every pair that was named, entered or heard, and who hears about it
 const hz = t => t.split('/').join(' then ') + ' Hz', listens = (p, t) => p.events.includes('tone') && (p.tones ? p.tones.includes(t?.key) : !!t?.name || !p.named_tones), usualFor = t => last.alerts.filter(p => p.on && listens(p, t));
@@ -308,9 +343,8 @@ $('#hp-pair').onclick = guard(async () => { if ($('#hp-pair').textContent.starts
 $('#hp-copy').onclick = guard(async () => { await navigator.clipboard.writeText($('#hp-code').value); toast('Copied'); });
 $('#hp-forget').onclick = guard(async () => { if (!confirm('Disconnect the other computer? This one writes the transcripts again.')) return; drawHelper(await api('helper/forget', {})); $('#hp-new').hidden = true; });
 $('#hp-fallback').onchange = guard(async () => drawHelper(await api('helper/set', {fallback: $('#hp-fallback').checked})));
-function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); if (!drawExtras.done) { fill($('#f-speech'), S); $('#f-words').keywords.value = S.keywords.join('\n'); drawExtras.done = true; } }
-onForm('#f-words', async f => { S = await api('settings', {keywords: f.keywords.value.split(/[\n,]+/)}); f.keywords.value = S.keywords.join('\n'); toast(S.keywords.length ? 'Keywords saved' : 'No keywords are watched now'); });
-onForm('#f-speech', f => saveSettings(f, 'Transcript settings saved')); onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
+function drawExtras(d) { const lb = $('#lowbar'); lb.hidden = !d.low.length; lb.textContent = d.low.map(x => x.title).join('. '); drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); }
+onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
 
 // ---- recaps by Claude
 const canRecap = () => me.recaps && may('recaps');

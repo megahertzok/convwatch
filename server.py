@@ -1421,12 +1421,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- watching and alerts
     def save_watch(self, b):
-        chan = number(b.get("chan"), 1, 2 ** 31, "Channel", int)
+        """Every channel of the page and the fields beside them, saved together or not at all."""
+        rules = b.get("rules")
+        if rules is None:  # one channel at a time, for scripts written before 1.17
+            rules = {str(number(b.get("chan"), 1, 2 ** 31, "Channel", int)): b.get("rule") or {}}
         with lock:
-            store_settings({**settings, "watch": {**{k: v for k, v in settings["watch"].items() if any(str(c["id"]) == k for c in settings["channels"])},
-                                                  str(chan): alerts.clean_watch(b.get("rule") or {})}})
+            chans = {str(c["id"]) for c in settings["channels"]}
+            more = clean_settings({k: b[k] for k in ("keywords", "speech_model", "speech_words") if k in b})
+            store_settings({**more, "watch": {**{k: v for k, v in settings["watch"].items() if k in chans},
+                                              **{k: alerts.clean_watch(r) for k, r in rules.items() if k in chans}}})
         transcribe.again()
-        self.reply({"ok": True})
+        self.reply(settings)
 
     def tone_save(self, b):
         self.reply({"key": alerts.save_tone(b)})
