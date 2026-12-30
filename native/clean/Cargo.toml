@@ -1,0 +1,16 @@
+[package]
+name = "cwclean"
+version = "1.0.0"
+edition = "2021"
+description = "Turns down the noise in a ConvWatch recording with DeepFilterNet3, on this computer"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"] }
+ndarray = "0.15"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
