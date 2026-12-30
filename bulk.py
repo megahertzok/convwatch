@@ -2,7 +2,7 @@
 import csv, io, os, re, time, zipfile
 
 import incidents, users
-from core import NAME_TYPES, Bad, db, drop_clean, lock, names, q, rec_path, settings
+from core import NAME_TYPES, Bad, db, drop_clean, lock, names, q, rec_path, settings, sound
 
 HELD = f"(keep OR {incidents.HELD})"  # starred or part of an incident: only a person who opens that one call can delete it
 
@@ -109,7 +109,7 @@ def package(send, f, role, n, safe):
     done = 0
     with zipfile.ZipFile(Out(send), "w", zipfile.ZIP_STORED) as z:
         for i in ids:
-            r = next(iter(q("SELECT *,(SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE id=?", i)), None)
+            r = next(iter(q("SELECT *,(SELECT clear(text) FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE id=?", i)), None)
             path = rec_path(r["wav"]) if r else None
             if not path:
                 continue
@@ -121,8 +121,8 @@ def package(send, f, role, n, safe):
             file = f"{clean(chan) or 'Channel'} {r['chan']}/{time.strftime('%Y-%m-%d', at)}/{time.strftime('%H%M%S', at)} {clean(shown)}" + \
                    (f" to {clean(to or str(r['tgt']))}" if r["tgt"] else "") + f" {i}.wav"
             try:
-                z.write(path, file)
-            except FileNotFoundError:
+                z.writestr(zipfile.ZipInfo(file, max(tuple(at)[:6], (1980, 1, 1, 0, 0, 0))), sound(path))
+            except (FileNotFoundError, Bad):
                 continue
             done += 1
             table.writerow([time.strftime("%Y-%m-%d %H:%M:%S", at), (r["ms"] or 0) / 1000, safe(chan), shown if mdc and not who else r["src"] or "", safe(who), r["tgt"] or "", safe(to),

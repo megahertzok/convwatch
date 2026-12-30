@@ -333,6 +333,20 @@ if os.path.exists(sys.argv[1]):
 PY
   echo "$was" > "$to/commit"
   ls -1d $BACKUP/*/ | head -n -3 | xargs -r rm -rf
+  # Once someone protects the keys, what was said in encrypted calls does not stay readable in these copies either.
+  python3 - "$DATA/keyring.json" $BACKUP/*/calls.db <<'PY'
+import json, os, sqlite3, sys
+if os.path.exists(sys.argv[1]) and json.load(open(sys.argv[1])).get("mode") != "open":
+    for f in sys.argv[2:]:
+        db = sqlite3.connect(f)
+        for sql in ("DELETE FROM texts WHERE call_id IN (SELECT id FROM calls WHERE enc)", "DELETE FROM recaps", "DELETE FROM incident_items WHERE call_id IS NULL AND by='Claude'"):
+            try:
+                db.execute(sql)
+            except sqlite3.OperationalError:
+                pass  # from before there were any
+        db.commit()
+        db.execute("VACUUM")
+PY
   echo "Backup saved."
 }
 

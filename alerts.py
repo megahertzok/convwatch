@@ -13,7 +13,7 @@ EVENTS = {
     "emergency": "Emergency calls and alarms", "watchdog": "Encryption watchdog", "unknown": "Unknown radios", "keyword": "Keywords in transcripts",
     "command": "Radio disabled, enabled or monitored remotely",
     "tone": "Paging tones (tone-outs)", "quiet": "A channel has gone silent",
-    "trouble": "A channel stops or comes back", "health": "This computer runs low or hot", "report": "Weekly summary", "recap": "Recaps by Claude",
+    "trouble": "A channel stops or comes back", "health": "This computer runs low or hot", "action": "Something needs you, such as locked keys", "report": "Weekly summary", "recap": "Recaps by Claude",
 }
 # name, then the fields a person fills in: (field, label, secret, must match)
 KINDS = {
@@ -34,6 +34,11 @@ MAIL = ("m365", "google")
 HOURLY = 40  # per destination, so a stuck radio cannot get anyone's webhook banned
 places = read_json(P("alerts.json"), [])
 sent = collections.defaultdict(collections.deque)
+for p in places:
+    if not p.get("v"):  # from before "action" existed: whoever looks after the computer looks after this
+        p["v"] = 2
+        if "health" in p["events"] and "action" not in p["events"]:
+            p["events"].append("action")
 state = {}  # destination id: {"ok": time, "error": str}
 
 
@@ -356,7 +361,7 @@ def save_place(b):
         raise Bad("Choose where alerts should go.")
     title, fields = KINDS[kind]
     old = find(b["id"]) if b.get("id") else None
-    new = {"id": old["id"] if old else secrets.token_hex(6), "kind": kind, "name": str(b.get("name", "")).strip()[:40] or title, "on": bool(b.get("on", True)),
+    new = {"id": old["id"] if old else secrets.token_hex(6), "v": 2, "kind": kind, "name": str(b.get("name", "")).strip()[:40] or title, "on": bool(b.get("on", True)),
            "events": [e for e in EVENTS if e in (b.get("events") or [])], "short": bool(b.get("short")),
            "chans": None if b.get("chans") is None else [int(c) for c in b["chans"] if str(c).isdigit()],
            "named_tones": bool(b.get("named_tones")), "tone_words": bool(b.get("tone_words")),
@@ -659,7 +664,7 @@ def after_tones(chan):
     p = paged.get(chan)
     if not p or p["done"] or time.time() > p["at"] + 1800:
         return []
-    rows = q("""SELECT c.id,c.start,c.end,c.wav,t.call_id AS queued,t.text FROM calls c LEFT JOIN texts t ON t.call_id=c.id WHERE c.chan=? AND c.start BETWEEN ? AND ?
+    rows = q("""SELECT c.id,c.start,c.end,c.wav,t.call_id AS queued,clear(t.text) AS text FROM calls c LEFT JOIN texts t ON t.call_id=c.id WHERE c.chan=? AND c.start BETWEEN ? AND ?
                 AND NOT c.to_radio AND c.kind NOT IN ('signal','data','control') ORDER BY c.start,c.id""", chan, int(p["at"]) - 30, int(p["at"]) + NEXT)
     own, later = [r for r in rows if r["start"] < p["at"] - 2], [r for r in rows if r["start"] >= p["at"] - 2]
     return [r for r in own[-1:] if (r["end"] or 0) >= p["at"] + 1] + later[:1]
@@ -702,7 +707,7 @@ def check_call(uid):
             flags.add("key")
     if want["unknown"] and r["src"] and r["src"] not in names()["mdc" if analog else "radio"]:
         flags.add("unknown")
-    text = next((x["text"] for x in q("SELECT text FROM texts WHERE call_id=?", r["id"])), None)
+    text = next((x["text"] for x in q("SELECT clear(text) AS text FROM texts WHERE call_id=?", r["id"])), None)
     if text is not None:
         tell_words(r["chan"])
     said = keywords_in(text)

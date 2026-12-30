@@ -7,7 +7,7 @@ Earlier recordings someone asked for ("back") wait until there is nothing newer 
 import array, base64, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
 
 import alerts, morse, offload, recaps, users
-from core import DATA, P, Bad, live, log, names, plain_audio, q, read_json, rec_path, settings, write_private
+from core import DATA, P, Bad, hide, live, log, names, plain_audio, q, read_json, rec_path, ring, settings, write_private
 
 HOME = os.environ.get("CONVWATCH_SPEECH", P("speech"))
 LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "speech.json")
@@ -68,7 +68,7 @@ def time_it(program, model):
     if state["speed"] and writer == (False, settings["speech_model"]):
         return
     state["speed"] = None
-    for r in q("SELECT id,wav,ms,chan,src,tgt,to_radio FROM calls WHERE wav IS NOT NULL AND ms BETWEEN 4000 AND 15000 ORDER BY id DESC LIMIT 8"):
+    for r in q("SELECT id,wav,ms,chan,src,tgt,to_radio FROM calls WHERE wav IS NOT NULL AND ms BETWEEN 4000 AND 15000 AND NOT sealed ORDER BY id DESC LIMIT 8"):
         path = rec_path(r["wav"])
         pcm = without_tones(plain_audio(path)) if path else b""
         if has_voice(pcm):
@@ -439,7 +439,7 @@ def listen(program, model, pcm, prompt):
     up = array.array("h", bytes(len(x) * 4))  # 8 to 16 kHz
     up[::2] = x
     up[1::2] = array.array("h", ((a + b) >> 1 for a, b in zip(x, x[1:] + x[-1:])))
-    with tempfile.TemporaryDirectory(dir=DATA) as d:
+    with tempfile.TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else DATA) as d:  # in memory where there is one
         with wave.open(d + "/a.wav", "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
@@ -485,8 +485,8 @@ def waiting():
     for k in [k for k, at in claimed.items() if now - at > 600]:
         del claimed[k]
     skip = list(claimed)
-    return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.kind,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id
-                           WHERE t.text IS NULL AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.back, t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
+    return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.kind,c.chan,c.src,c.tgt,c.to_radio,c.enc FROM texts t JOIN calls c ON c.id=t.call_id
+                           WHERE t.text IS NULL AND NOT {"c.enc" if ring.locked else "0"} AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.back, t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
 
 
 def finished(r, words, took, heard, seconds):
@@ -494,7 +494,9 @@ def finished(r, words, took, heard, seconds):
     if heard and seconds:
         timed(took, seconds)
     recent.append({"id": r["id"], "took": round(took, 1), "after": round(time.time() - r["start"] - (r["ms"] or 0) / 1000), "words": len(words)})
-    q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", " ".join(w[0] for w in words), json.dumps(words), int(time.time()), r["id"])
+    if r["enc"] and ring.locked:
+        return  # locked meanwhile: it waits, and is done again after the unlock
+    q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", hide(" ".join(w[0] for w in words), r["enc"]), hide(json.dumps(words), r["enc"]), int(time.time()), r["id"])
     alerts.check_call(r["uid"])
     live.send({"t": "calls"})
 
@@ -537,7 +539,7 @@ def done(b):
     if not isinstance(call_id, int) or claimed.pop(call_id, None) is None:
         return
     current.clear()
-    r = next(iter(q("SELECT id,uid,start,ms FROM calls WHERE id=?", call_id)), None)
+    r = next(iter(q("SELECT id,uid,start,ms,enc FROM calls WHERE id=?", call_id)), None)
     if not r:
         return
     if b.get("error"):

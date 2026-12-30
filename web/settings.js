@@ -5,7 +5,7 @@ const cats = [...document.querySelectorAll('.panes>[data-cat]')];
 const mayOpen = s => 'admin' in s.dataset ? me.admin : !s.dataset.perm || may(s.dataset.perm);
 function openSettings(want) {
   const open = cats.filter(mayOpen), cur = open.find(s => s.dataset.cat === want) || open[0];
-  let group; $('.cats').replaceChildren(...open.flatMap(s => { const a = el('a', {href: '#settings/' + s.dataset.cat}, icon(s.dataset.icon), s.dataset.title); if (s === cur) a.setAttribute('aria-current', 'page'); const head = s.dataset.group && s.dataset.group !== group ? [el('h3', {textContent: group = s.dataset.group})] : []; return [...head, a]; }));
+  let group; $('.cats').replaceChildren(...open.flatMap(s => { const a = el('a', {href: '#settings/' + s.dataset.cat, className: s.dataset.cat === 'keys' && setTitle.due ? 'due' : ''}, icon(s.dataset.icon), s.dataset.title); if (s === cur) a.setAttribute('aria-current', 'page'); const head = s.dataset.group && s.dataset.group !== group ? [el('h3', {textContent: group = s.dataset.group})] : []; return [...head, a]; }));
   for (const s of cats) s.hidden = s !== cur;
   document.querySelectorAll('[data-admin]').forEach(e => { if (!e.dataset.cat) e.hidden = !me.admin; });
   const tab = $('.cats [aria-current]'); $('.cats').scrollLeft = tab.offsetLeft - 20;
@@ -210,26 +210,27 @@ async function drawKeys() {
 let ring = {mode: 'open'};
 function drawRing() {
   const u = $('#f-unlock'), f = $('#f-ring'); u.hidden = !ring.locked; f.hidden = ring.locked;
-  $('#unlock-why').textContent = 'Encrypted calls are logged but not heard until you unlock the keys. They lock after every reboot or power cut.' + (ring.loose ? ` ${ring.loose} restored key${ring.loose > 1 ? 's are' : ' is'} still stored without a lock until then.` : '');
+  $('#unlock-why').textContent = `Encrypted calls are logged but not heard or recorded until you unlock the keys. They lock after every reboot or power cut.${ring.sealed ? ` ${ring.sealed.toLocaleString()} saved recording${ring.sealed > 1 ? 's' : ''} of encrypted calls cannot be played until then.` : ''}${ring.mode === 'memory' ? ' Then enter the keys again, because they were in memory only.' : ''}` + (ring.loose ? ` ${ring.loose} restored key${ring.loose > 1 ? 's are' : ' is'} still stored without a lock until then.` : '');
   if (!f.dirty) f.elements.mode.value = ring.mode; $('#ring-swap').hidden = !ring.swap;
-  $('#keys-lock').hidden = ring.mode === 'open' || !keys.some(k => k.have); $('#keys-lock').textContent = ring.mode === 'memory' ? 'Clear from memory now' : 'Lock now'; ringParts();
+  const busy = ring.mode === 'open' ? ring.sealed : ring.unsealed, w = $('#ring-work'); w.hidden = !busy; w.textContent = busy ? `${ring.mode === 'open' ? 'Decrypting' : 'Encrypting'} recordings of encrypted calls: ${busy.toLocaleString()} to go. This runs by itself.` : '';
+  $('#keys-lock').hidden = ring.mode === 'open'; ringParts();
 }
 function ringParts() {
   const f = $('#f-ring'), to = f.elements.mode.value, was = ring.mode; f.dirty = to !== was || ['current', 'passphrase', 'again'].some(n => f.elements[n].value);
-  const now = was === 'locked', fresh = to === 'locked'; $('#ring-current').hidden = !now; f.querySelectorAll('.ring-new').forEach(e => e.hidden = !fresh);
+  const now = was !== 'open', fresh = to !== 'open'; $('#ring-current').hidden = !now; f.querySelectorAll('.ring-new').forEach(e => e.hidden = !fresh);
   for (const [n, on] of [['current', now], ['passphrase', fresh], ['again', fresh]]) f.elements[n].required = on; f.elements.passphrase.disabled = f.elements.again.disabled = !fresh;
   $('#ring-phrases').hidden = !now && !fresh; $('#ring-card').hidden = !(was === 'open' && to !== 'open');
   const b = $('#ring-save'); b.hidden = to === was && !now; b.textContent = to !== was ? 'Save' : 'Change passphrase'; $('#ring-phrases').hidden ||= to === was && !now;
 }
 $('#f-ring').addEventListener('input', ringParts);
 onForm('#f-ring', async f => {
-  const e = f.elements; if (e.mode.value === 'locked' && e.passphrase.value !== e.again.value) throw new Error('The two new passphrases are not the same.');
-  if (e.mode.value === 'open' && !confirm('Store the keys as a file that anyone with the disk can read?')) return;
-  await api('keys/mode', {mode: e.mode.value, current: e.current.value, passphrase: e.passphrase.value}); f.reset(); f.dirty = false; await init(); toast(ring.mode === 'locked' ? 'The keys are locked with your passphrase' : ring.mode === 'memory' ? 'The keys are kept in memory only' : 'The keys are kept as a file');
+  const e = f.elements; if (e.mode.value !== 'open' && e.passphrase.value !== e.again.value) throw new Error('The two new passphrases are not the same.');
+  if (e.mode.value === 'open' && !confirm('Store the keys as a file, and decrypt the saved recordings and transcripts? Anyone with the disk can read them then.')) return;
+  await api('keys/mode', {mode: e.mode.value, current: e.current.value, passphrase: e.passphrase.value}); f.reset(); f.dirty = false; await init(); toast(ring.mode === 'locked' ? 'The keys are locked with your passphrase' : ring.mode === 'memory' ? 'The keys are kept in memory only, and recordings are locked with your passphrase' : 'The keys are kept as a file');
 });
 onForm('#f-unlock', async f => { await api('keys/unlock', {passphrase: f.elements.passphrase.value}); f.reset(); await init(); toast('Keys unlocked'); });
-$('#keys-reset').onclick = guard(async () => { if (!confirm('Throw away the locked keys? Nobody can open them without the passphrase. You will have to enter every key again.')) return; await api('keys/reset', {}); await init(); toast('Locked keys removed'); });
-$('#keys-lock').onclick = guard(async () => { if (!confirm(ring.mode === 'memory' ? 'Clear every key from memory? You will have to enter them again.' : 'Lock the keys? Encrypted calls are muted until you type the passphrase.')) return; await api('keys/lock', {}); await init(); toast(ring.mode === 'memory' ? 'Keys cleared from memory' : 'Keys locked'); });
+$('#keys-reset').onclick = guard(async () => { if (!confirm(`Throw away the locked keys${ring.sealed ? ` and delete ${ring.sealed.toLocaleString()} recording${ring.sealed > 1 ? 's' : ''} of encrypted calls with their transcripts` : ''}? Nobody can open them without the passphrase. This cannot be undone. You will have to enter every key again.`)) return; await api('keys/reset', {}); await init(); toast('Locked keys removed'); });
+$('#keys-lock').onclick = guard(async () => { if (!confirm(ring.mode === 'memory' ? 'Lock now? Every key is cleared from memory, so after unlocking you have to enter them again.' : 'Lock now? Encrypted calls are muted and their recordings cannot be played until someone types the passphrase.')) return; await api('keys/lock', {}); await init(); toast('Locked'); });
 // The two ID boxes always show the same number, so a wrong guess about hex or decimal is visible at once.
 function keyDialog(k = {}) {
   const d = $('#key-dialog'), f = d.querySelector('form'), e = f.elements, err = f.querySelector('.err'), editing = !!k.key || (k.kid && keys.some(x => x.kid === k.kid));
@@ -497,7 +498,8 @@ function drawAccount(d) {
 }
 function drawSettings(d) {
   ring = d.keyring || ring;
-  last = d; drawAccount(d);
+  if (last && last.locked !== d.locked) { for (const u of blobs.values()) u.then(x => URL.revokeObjectURL(x)).catch(() => {}); blobs.clear(); if (init.done) later(); }
+  last = d; drawAccount(d); drawNeeds(d);
   if (!me.admin) return;
   drawExtras(d); drawChannelList(); $('#planbox').replaceChildren(...planText(d.plan, chanName)); drawReceivers(); drawKeys(); drawPeople(d);
   $('#f-scan').hidden = !d.plan.some(p => p.hops);

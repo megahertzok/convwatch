@@ -1,5 +1,5 @@
 """How encryption keys are kept: nothing readable on the disk once they are locked or only in memory."""
-import base64, gzip, json, os, struct, sys, tempfile, unittest
+import base64, gzip, json, os, shutil, struct, sys, tempfile, unittest
 
 os.environ["CONVWATCH_DATA"] = tempfile.mkdtemp()
 os.environ["CONVWATCH_SHM"] = tempfile.mkdtemp()
@@ -62,7 +62,7 @@ KFDEKC = (
 
 class Page:
     user, role = {"id": "x"}, {"admin": True}
-    phrase_opens = server.Handler.phrase_opens
+    phrase_opens, keys_moved = server.Handler.phrase_opens, server.Handler.keys_moved
 
     def reply(self, r):
         self.sent = r
@@ -82,8 +82,7 @@ def on_disk():
 def boot(reboot):
     """A new process with the same disk. A reboot also empties the memory."""
     if reboot and os.path.isdir(core.ring.shm):
-        for f in os.listdir(core.ring.shm):
-            os.remove(os.path.join(core.ring.shm, f))
+        shutil.rmtree(core.ring.shm)
     core.keys.clear()
     core.keys.update(core.ring.load())
     core.save_keys()
@@ -144,9 +143,15 @@ class Keep(unittest.TestCase):
         self.assertEqual({k: boot(True)[k] for k in self.both}, self.both)
 
     def test_memory_only(self):
-        ask("keys_mode", mode="memory")
+        with self.assertRaises(core.Bad):
+            ask("keys_mode", mode="memory")
+        ask("keys_mode", mode="memory", passphrase=PHRASE)
         self.assertEqual((on_disk(), boot(False)), ([], self.both))
         self.assertEqual((set(boot(True).values()), core.keys_state()["empty"]), ({""}, 2))
+        with self.assertRaises(core.Bad):
+            ask("key_add", kid="0A01", label="TAC 1", type="aes256", key=AES, replace="0A01")
+        ask("keys_unlock", passphrase=PHRASE)
+        self.assertEqual(core.keys_state()["empty"], 2, "the passphrase opens the recordings, the keys are gone")
         ask("key_add", kid="0A01", label="TAC 1", type="aes256", key="", replace="0A01")
         ask("key_add", kid="0A01", label="TAC 1", type="aes256", key=AES, replace="0A01")
         rows = ask("keys_import", csv=f"name,key_id_hex,key_id_decimal,type,key\nOld,0F02,,DES,{DES}\n", save=True)["rows"]
@@ -170,9 +175,9 @@ class Keep(unittest.TestCase):
     def test_backups(self):
         copy = lambda: json.loads(json.dumps(backup.read(base64.b64encode(backup.make("backup phrase 12", "t")).decode(), "backup phrase 12")))
         plain = copy()
-        ask("keys_mode", mode="memory")
+        ask("keys_mode", mode="memory", passphrase=PHRASE)
         self.assertNotIn(AES, json.dumps(copy()))
-        ask("keys_mode", mode="locked", passphrase=PHRASE)
+        ask("keys_mode", mode="locked", current=PHRASE, passphrase=PHRASE)
         locked = copy()
         self.assertNotIn(AES, json.dumps(locked))
         self.assertIn("2 keys, locked", backup.about(locked)["parts"]["keys"])
@@ -208,7 +213,7 @@ class Keep(unittest.TestCase):
         with open(r.csv) as f:
             self.assertEqual((r.csv, AES[:16] in f.read()), (core.P("keys.csv"), True))
         with self.assertRaises(OSError):
-            r.change("memory", "", {"0A01": {"label": "", "type": "aes256", "key": AES}})
+            r.change("memory", PHRASE, {"0A01": {"label": "", "type": "aes256", "key": AES}})
         os.remove(core.P("keys.csv"))
 
     def test_history_never_says_a_key(self):

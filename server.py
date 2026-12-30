@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, bulk, core, hardware, health, incidents, mmdvm, mqtt, noise, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
+import alerts, attention, audit, backup, bulk, core, hardware, health, incidents, mmdvm, mqtt, noise, offload, passkeys, radio, recaps, reports, signaling, transcribe, users, vault
 from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_path, clean_receiver, clean_settings, db, drop_clean, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
@@ -219,8 +219,9 @@ def ask_admin(action):
 
 # ---------------------------------------------------------------- web
 CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms," \
-            "to_radio,sig,status,times,lat,lon,chan,flags,keep,morse,clean=1 AS cleaned,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+            "to_radio,sig,status,times,lat,lon,chan,flags,keep,morse,clean=1 AS cleaned,sealed,(SELECT clear(text) FROM texts WHERE call_id=calls.id) AS text"
 # A finished call that nothing could be made of: encrypted without its key, or no ID and no audio. "ms" stays set after audio expires.
+LOCKED = "Some of these recordings are locked. Unlock the encryption keys first."
 UNDECODED = "(kind NOT IN ('signal','data','control') AND ms IS NULL AND (enc OR (NOT src AND NOT tgt)))"
 
 
@@ -253,7 +254,7 @@ def call_filter(a, role):
     if g("say"):  # every word has to be in there, in any order
         words = g("say").split()[:8] if users.may(role, "recordings") else []
         each = lambda column: " AND ".join([column + " LIKE ? ESCAPE '!'"] * len(words))
-        where.append(f"(id IN (SELECT call_id FROM texts WHERE {each('text')}) OR {each('morse')})" if words else "0")
+        where.append(f"(id IN (SELECT call_id FROM texts WHERE {each('clear(text)' if core.ring.vault_id else 'text')}) OR {each('morse')})" if words else "0")
         args += ["%" + re.sub(r"([!%_])", r"!\1", x) + "%" for x in words] * 2
     if g("before").isdigit():
         where.append("id<?")
@@ -587,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
         me, boss = self.user, bool(self.role.get("admin"))
         mine = [p for p in pk.all() if boss or p.get("user") == me["id"]]
         d = {"settings": shown_settings(self.role), "keys": shown_keys(self.role), "look": look(), "names": shown_names(self.role),
-             "state": shown_state(self.role), "public": self.server.public,
+             "state": shown_state(self.role), "public": self.server.public, "locked": core.ring.locked,
              "me": {"id": me["id"], "name": me["name"], "role": self.role["name"], "admin": boss, "perms": self.role["perms"],
                     "limited": users.limited(self.role), "password": bool(me["hash"]), "style": me.get("style", "classic"), "recaps": recaps.conf["on"], "code": sessions[token_hash(self.token())]["proof"] == "code:"},
              "passkeys": [{k: p.get(k) for k in ("id", "user", "name", "added", "used")} for p in mine]}
@@ -596,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), noise=noise.info(), claude=recaps.shown(), mqtt=mqtt.shown(), helper=offload.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), noise=noise.info(), claude=recaps.shown(), mqtt=mqtt.shown(), helper=offload.shown(), needs=attention.shown(), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -610,8 +611,8 @@ class Handler(BaseHTTPRequestHandler):
         """Recorded transmissions in the order they happened."""
         lo, hi = (a.get(k, ["0"])[0] for k in ("from", "to"))
         w, args = call_filter({k: v for k, v in a.items() if k in ("radio", "tg", "chan", "say")}, self.role)
-        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,morse,clean=1 AS cleaned,
-            (SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE wav IS NOT NULL
+        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,morse,clean=1 AS cleaned,sealed,
+            (SELECT clear(text) FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE wav IS NOT NULL
             AND start>=? AND start<? AND {w} ORDER BY start DESC,id DESC LIMIT 3000""",
                  int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) else 2 ** 40, *args)
         self.reply(rows[::-1])
@@ -620,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
         """What was said in one call, word by word with times, for following along."""
         w, args = users.visible(self.role)
         i = a.get("id", [""])[0]
-        r = q(f"SELECT words FROM texts WHERE call_id=(SELECT id FROM calls WHERE id=? AND {w})", int(i), *args) if i.isdigit() and len(i) < 16 else []
+        r = q(f"SELECT clear(words) AS words FROM texts WHERE call_id=(SELECT id FROM calls WHERE id=? AND {w})", int(i), *args) if i.isdigit() and len(i) < 16 else []
         self.reply(json.loads(r[0]["words"]) if r and r[0]["words"] else [])
 
     def report(self, a):
@@ -672,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
     def incident_zip(self, a):
         if not self.allowed("recordings"):
             return
-        with tempfile.TemporaryFile(dir=core.DATA) as f:
+        with core.scratch() as f:
             try:
                 name = incidents.package(f, a.get("id", [""])[0], self.role, self.safe)
             except Bad as e:
@@ -709,8 +710,10 @@ class Handler(BaseHTTPRequestHandler):
         if not ids or len(ids) > self.MOST:
             return self.reply({"error": f"Choose 1 to {self.MOST} transmissions."}, code=400)
         w, args = users.visible(self.role)
-        rows = q(f"SELECT wav,start,tgt,to_radio FROM calls WHERE wav IS NOT NULL AND id IN ({users.marks(ids)}) AND {w} ORDER BY start,id", *ids, *args)
-        with tempfile.TemporaryFile() as f:
+        rows = q(f"SELECT wav,start,tgt,to_radio,sealed FROM calls WHERE wav IS NOT NULL AND id IN ({users.marks(ids)}) AND {w} ORDER BY start,id", *ids, *args)
+        if core.ring.locked and any(r["sealed"] for r in rows):
+            return self.reply({"error": LOCKED}, code=423)
+        with core.scratch() as f:
             with wave.open(f, "wb") as out:
                 out.setnchannels(1)
                 out.setsampwidth(2)
@@ -756,6 +759,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": str(e)}, code=400)
         if not q(f"SELECT 1 FROM calls WHERE wav IS NOT NULL AND {w} LIMIT 1", *args):
             return self.reply({"error": "There are no recordings to download."}, code=404)
+        if core.ring.locked and q(f"SELECT 1 FROM calls WHERE wav IS NOT NULL AND sealed AND {w} LIMIT 1", *args):
+            return self.reply({"error": LOCKED + " Or choose only clear calls."}, code=423)
         self.send_response(200)
         for k, v in (("Content-Type", "application/zip"), ("Transfer-Encoding", "chunked"),
                      ("Content-Disposition", time.strftime('attachment; filename="ConvWatch recordings %Y-%m-%d %H%M.zip"'))):
@@ -953,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
         c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
                     "encrypted", "algorithm", "key_id", "key_name", "nac", "color_code", "slot", "tone", "protocol",
                     "frequency_mhz", "recording", "detail", "status", "latitude", "longitude", "channel", "flags", "kept", "transcript", "morse"])
-        for r in without_places(q(f"SELECT *,(SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE {w} ORDER BY id DESC", *args), self.role):
+        for r in without_places(q(f"SELECT *,(SELECT clear(text) FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE {w} ORDER BY id DESC", *args), self.role):
             mdc = r["proto"] == "Analog"
             who = n["radio"] if r["to_radio"] else n["tg"]
             c.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["start"])),
@@ -975,7 +980,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "No recording for that call."}, code=404)
         if clean and os.path.isfile(clean_path(r[0]["wav"])):
             path = clean_path(r[0]["wav"])
-        data = open(path, "rb").read()
+        try:
+            data = core.sound(path)
+        except core.Locked as e:
+            return self.reply({"error": str(e)}, code=423)
         h = [("Accept-Ranges", "bytes")]
         if download:
             self.note("Downloaded a recording: " + self.file_name(r[0])[:-4])
@@ -1321,20 +1329,28 @@ class Handler(BaseHTTPRequestHandler):
             people.miss("keys")
             raise Bad("That is not the passphrase of the keys.")
 
+    def keys_moved(self):
+        attention.tick()
+        vault.wake.set()
+        transcribe.wake.set()
+        live.send({"t": "settings"})
+
     def keys_unlock(self, b):
         with lock:
             if not core.ring.locked:
                 raise Bad("The keys are not locked.")
             self.phrase_opens(b.get("passphrase", ""), lambda p: core.ring.unlock(p, keys))
+        self.keys_moved()
         radio.keys_changed()
         self.reply(core.keys_state())
 
     def keys_lock(self, _):
         with lock:
             if core.ring.mode == "open":
-                raise Bad("Choose a passphrase or memory only first.")
+                raise Bad("Choose a passphrase first.")
             core.unlocked()
             core.ring.forget(keys)
+        self.keys_moved()
         radio.keys_changed()
         self.reply(core.keys_state())
 
@@ -1344,18 +1360,24 @@ class Handler(BaseHTTPRequestHandler):
             raise Bad("Choose how to keep the keys.")
         with lock:
             core.unlocked()
-            if mode == "locked" and len(phrase) < 12:
+            if mode != "open" and len(phrase) < 12:
                 raise Bad("Use a passphrase of at least 12 characters. A few random words work well.")
-            if core.ring.mode == "locked":  # someone at an open page must not be able to take the lock off
+            if core.ring.strict:  # someone at an open page must not be able to take the lock off
                 self.phrase_opens(b.get("current", ""), core.ring.test)
+            was = core.ring.strict
             core.ring.change(mode, phrase, keys)
+        self.keys_moved()
+        if was != core.ring.strict:  # decoders write their recordings somewhere else now
+            radio.keys_changed()
         self.reply(core.keys_state())
 
     def keys_reset(self, _):
         with lock:
             if not core.ring.locked:
                 raise Bad("The keys are not locked.")
+            vault.lose()
             core.ring.reset(keys)
+        self.keys_moved()
         radio.keys_changed()
         self.reply(core.keys_state())
 
@@ -1483,7 +1505,10 @@ class Handler(BaseHTTPRequestHandler):
         """Checked here, written by main() once everything else has stopped. systemd starts ConvWatch again."""
         global restore
         d = backup.read(b.get("file"), b.get("passphrase", ""))
-        restore = (d, backup.check(d, b.get("parts")))
+        parts = backup.check(d, b.get("parts"))
+        if "keys" in parts:
+            vault.fits(d)
+        restore = (d, parts)
         self.reply({"ok": True})
         threading.Timer(1, os.kill, (os.getpid(), signal.SIGTERM)).start()
 
@@ -1707,7 +1732,7 @@ def main():
         save_keys()
     except OSError as e:  # without a place in memory protected keys stay out of reach, but the rest must run
         log("keys:", repr(e))
-        core.ring.secret = None
+        core.ring.secret = core.ring.vault = None
         keys.update({k: {**v, "key": ""} for k, v in keys.items()})
     radio.tidy_journals()
     srv = Server(("0.0.0.0", PORT), Handler)
@@ -1721,11 +1746,8 @@ def main():
     radio.modem.start()
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
-    if any(not v["key"] for v in keys.values()):
-        alerts.send("health", "Encryption keys are locked" if core.ring.locked else "Encryption keys have to be entered again",
-                    "This computer restarted. Encrypted calls are logged but not heard until an administrator " + ("unlocks the keys" if core.ring.locked else "enters the keys") + " under Settings, Encryption keys.")
     mqtt.start(radio.status, radio.trouble, radio.active, radio.alarms)
-    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, noise.loop, recaps.loop, health.loop):
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, noise.loop, recaps.loop, health.loop, vault.loop, attention.loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):

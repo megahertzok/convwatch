@@ -285,7 +285,7 @@ function drawAlerts(d) {
     const times = (p.from != null ? `. From ${p.from}:00 until ${p.to}:00` : '') + (p.days ? `. ${p.days.length} days a week` : '');
     return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : '') + times, p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
   }));
-  $('#alert-none').hidden = d.alerts.length > 0; const weekly = d.alerts.some(p => p.on && p.events.includes('report')); $('#f-report .when').hidden = !weekly; $('#report-off').hidden = weekly; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }
+  $('#alert-none').hidden = d.alerts.length > 0; const weekly = d.alerts.some(p => p.on && p.events.includes('report')); $('#f-report .when').hidden = !weekly; $('#report-off').hidden = weekly; if (!drawAlerts.done) { fill($('#f-report'), S); fill($('#f-remind'), S); drawAlerts.done = true; }
 }
 async function editAlert(p) {
   const {pairs} = await api('tones');
@@ -367,7 +367,16 @@ $('#hp-pair').onclick = guard(async () => { if ($('#hp-pair').textContent.starts
 $('#hp-copy').onclick = guard(async () => { await navigator.clipboard.writeText($('#hp-code').value); toast('Copied'); });
 $('#hp-forget').onclick = guard(async () => { if (!confirm('Disconnect the other computer? This one writes the transcripts again.')) return; drawHelper(await api('helper/forget', {})); $('#hp-new').hidden = true; });
 $('#hp-fallback').onchange = guard(async () => drawHelper(await api('helper/set', {fallback: $('#hp-fallback').checked})));
-function drawExtras(d) { const lb = $('#lowbar'), k = d.keyring, bad = [...d.low.map(x => x.title), ...(k.locked ? ['The encryption keys are locked. Select here to unlock them'] : k.empty ? ['Encryption keys have to be entered again after the restart'] : [])]; lb.hidden = !bad.length; lb.textContent = bad.join('. '); lb.href = d.low.length ? '#settings/system' : '#settings/keys'; drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); }
+// What needs someone, on top of every page. Administrators get the way to solve it, everyone else learns why a recording does not play.
+function drawNeeds(d) {
+  const away = d.public, list = d.needs || (d.locked ? [{title: 'Recordings of encrypted calls are locked', text: 'Encrypted calls are not heard or recorded either, until an administrator unlocks them.'}] : []), act = list.some(x => x.page === 'keys');
+  $('#needs').hidden = !list.length;
+  $('#needs').replaceChildren(...list.map(x => { const b = x.button && !(away && x.page === 'keys') && el('button', {type: 'button', className: x.page === 'keys' ? 'primary' : '', textContent: x.button}); if (b) b.onclick = () => { location.hash = 'settings/' + x.page; if (x.what === 'locked') setTimeout(() => $('#unlock-phrase').focus(), 300); };
+    return el('div', {}, el('p', {}, el('b', {textContent: x.title}), el('span', {textContent: x.text + (away && x.page === 'keys' ? ' This does not work over remote access, only on your own network.' : '')})), ...(b ? [b] : [])); }));
+  document.querySelectorAll('header nav a[href="#settings"], .cats a[href="#settings/keys"]').forEach(a => a.classList.toggle('due', act)); setTitle.due = act; setTitle();
+}
+function drawExtras(d) { drawAlerts(d); drawHelper(d.helper); drawClaude(d.claude); drawMqtt(d.mqtt); }
+onForm('#f-remind', f => saveSettings(f, 'Reminders saved'));
 onForm('#f-report', f => saveSettings(f, 'Weekly summary saved'));
 
 // ---- recaps by Claude

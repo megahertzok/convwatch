@@ -2,7 +2,7 @@
 import csv, html, io, re, time, wave, zipfile
 
 import users
-from core import Bad, db, lock, names, plain_audio, q, rec_path, settings
+from core import Bad, db, lock, names, plain_audio, q, rec_path, ring, settings
 
 with db:
     db.executescript("""CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY, name TEXT, made INTEGER, by TEXT, closed INTEGER DEFAULT 0);
@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS incident_calls ON incident_items(call_id);""")
 
 MOST = 1000
 HELD = "id IN (SELECT call_id FROM incident_items WHERE call_id IS NOT NULL)"  # cleanup leaves these alone
-COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,clean=1 AS cleaned,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,clean=1 AS cleaned,sealed,morse,(SELECT clear(text) FROM texts WHERE call_id=calls.id) AS text"
 
 
 def find(i):
@@ -36,7 +36,7 @@ def detail(i, role):
     if not users.may(role, "recordings"):
         for c in calls.values():
             c["text"], c["morse"], c["has_audio"] = None, None, 0
-    out = [{"item": x["id"], "at": x["at"], "by": x["by"], "note": x["text"]} if x["call_id"] is None else {"item": x["id"], "at": x["at"], "call": calls[x["call_id"]]}
+    out = [{"item": x["id"], "at": x["at"], "by": x["by"], "note": ring.clear(x["text"]) or "Locked recap. Unlock the encryption keys to read it."} if x["call_id"] is None else {"item": x["id"], "at": x["at"], "call": calls[x["call_id"]]}
            for x in items if x["call_id"] is None or x["call_id"] in calls]
     return {**d, "items": out, "hidden": sum(x["call_id"] in there and x["call_id"] not in calls for x in items)}
 

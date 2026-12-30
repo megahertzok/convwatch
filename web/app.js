@@ -49,7 +49,7 @@ function setLook(l) {  // the site's name and colors, plus the look this person 
   $('#logo-remove').hidden = !l.logo;
   setTitle.site = l.department || 'ConvWatch'; setTitle();
 }
-function setTitle() { document.title = (state.alarms?.length ? 'EMERGENCY | ' : '') + setTitle.site; }
+function setTitle() { document.title = (state.alarms?.length ? 'EMERGENCY | ' : setTitle.due ? 'Action needed | ' : '') + setTitle.site; }
 
 // ---- names: every ID on screen is a button that opens this
 function idButton(type, id, text) {
@@ -141,7 +141,7 @@ let es;
 async function stateSoon() { if (stateSoon.on) return; stateSoon.on = true; await settled(); stateSoon.on = false; drawChannels(); if (page === 'settings') settingsState(); }
 function connect() {
   es?.close(); es = new EventSource('api/live');
-  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; stateSoon(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { loadQueue.soon(); } else later(); };
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'state') { state = m.d; stateSoon(); } else if (m.t === 'settings') guard(init)(); else if (m.t === 'speech') { loadQueue.soon(); } else if (m.t === 'sealing') { if (me.admin && page === 'settings') { clearTimeout(init.soon); init.soon = setTimeout(guard(init), 1200); } } else later(); };
   es.onerror = () => { state = {...state, offline: true}; stateSoon(); if (es.readyState === 2) setTimeout(() => api('init').then(connect).catch(() => { if (!$('#app').hidden) setTimeout(connect, 4000); }), 3000); };
   es.onopen = () => later();
 }
@@ -165,7 +165,8 @@ function callRow(c) {
   const who = (type, id, extra) => { const n = names[type][id]; const td = el('td', {}, idButton(type, id)); const s = [n ? showId(type, id) : '', extra].filter(Boolean).join(', '); if (s) td.append(el('small', {textContent: s})); return td; };
   const act = el('td');
   if (S.channels.length > 1) tag(chanName(c.chan), 't-dim');
-  if (c.has_audio && may('recordings')) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = guard(async () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c, false, nextInTalkgroup)); act.append(b); }
+  if (shut(c) && may('recordings')) { const b = el('button', {className: 'play', disabled: true, title: 'Locked. An administrator has to unlock the encryption keys.'}, icon('key')); b.setAttribute('aria-label', 'Recording is locked'); act.append(b); }
+  else if (c.has_audio && may('recordings')) { const on = c.id === playingId && !$('#audio').paused, b = el('button', {className: 'play'}, swap('play', 'stop')); b.setAttribute('aria-label', 'Play recording'); b.setAttribute('aria-pressed', on); b.onclick = guard(async () => c.id === playingId && !$('#audio').paused ? $('#audio').pause() : play(c, false, nextInTalkgroup)); act.append(b); }
   if (c.lat != null && may('locations')) { const b = el('button', {className: 'play pin'}, icon('pin')); b.setAttribute('aria-label', 'Show on map'); b.onclick = () => showOnMap(c); act.prepend(b); }
   if (may('keep') && c.has_audio || c.keep) act.append(star(c));
   for (const f of (c.flags || '').split(',').filter(Boolean)) tag(FLAGS[f] || f, 't-no');
@@ -237,12 +238,13 @@ async function loadStats() {
 }
 // One player for everything. With a queue (the Playback page) it moves on by itself.
 const blobs = new Map();
+const shut = c => !!c.sealed && !!last?.locked;  // a recording that waits for the passphrase
 let wantClean = true; try { wantClean = localStorage.getItem('original') !== '1'; } catch {}  // where a cleaned copy exists
 const cleanNow = c => !!c.cleaned && wantClean;
 function audioUrl(c) {  // fetched ahead so the next transmission starts at once
   const id = c.id + (cleanNow(c) ? '?clean' : '');
   if (!blobs.has(id)) {
-    const got = fetch('api/audio/' + id).then(async r => { if (!r.ok) throw new Error('That recording is gone.'); return URL.createObjectURL(await r.blob()); });
+    const got = fetch('api/audio/' + id).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'That recording is gone.'); return URL.createObjectURL(await r.blob()); });
     got.catch(() => blobs.delete(id)); blobs.set(id, got);
     if (blobs.size > 6) { const old = blobs.keys().next().value; blobs.get(old).then(u => URL.revokeObjectURL(u)).catch(() => {}); blobs.delete(old); }
   }

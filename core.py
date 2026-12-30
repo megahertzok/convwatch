@@ -1,5 +1,7 @@
 """Shared pieces: where things live, settings, encryption keys, the database, and the live fan-out."""
-import array, base64, csv, json, os, queue, re, sqlite3, sys, threading, wave
+import array, base64, csv, io, json, os, queue, re, secrets, sqlite3, sys, tempfile, threading, wave
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 import ekc, keyring
 
@@ -53,7 +55,7 @@ DEFAULTS = {
     "audio_days": 30, "max_gb": 8, "log_days": 365, "signal_days": 30, "auto_update": False, "public_host": "",
     "department": "", "accent": "green", "color": "#2f7fd1", "tint": "", "theme": "system",
     "channels": [], "receivers": [], "next_channel": 1, "scan_hang": 1.5, "scan_priority": 0, "scan_ok": "",
-    "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8, "keywords": [],
+    "watch": {}, "speech_model": "base", "speech_words": "", "report_day": 0, "report_hour": 8, "keywords": [], "remind_hours": 4,
 }
 CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "paused": 0, "priority": False, "receiver": 1,
            "mode": "p25", "nac": "", "color_code": "", "slot": "both", "bp_key": "", "tone": "", "squelch": "auto",
@@ -226,6 +228,7 @@ def clean_settings(new):
     s["keywords"] = list(dict.fromkeys(w for x in s["keywords"][:200] if (w := re.sub(r"\s+", " ", str(x)).strip()[:60]) and re.search(r"\w", w))) if isinstance(s["keywords"], list) else []
     s["report_day"] = number(s["report_day"], 0, 6, "Day", int)
     s["report_hour"] = number(s["report_hour"], 0, 23, "Hour", int)
+    s["remind_hours"] = number(s["remind_hours"], 0, 168, "Hours between reminders", int)
     return s
 
 
@@ -411,7 +414,8 @@ def save_keys():
 def keys_state():
     """How keys are kept, for the web page. Never a key."""
     return {"mode": ring.mode, "locked": ring.locked, "empty": sum(not v["key"] for v in keys.values()), "swap": ring.mode != "open" and ring.swap(),
-            "loose": len(read_json(P("keys.json"), {})) if ring.locked else 0}
+            "loose": len(read_json(P("keys.json"), {})) if ring.locked else 0,
+            "sealed": q("SELECT COUNT(*) AS n FROM calls WHERE sealed")[0]["n"], "unsealed": q("SELECT COUNT(*) AS n FROM calls WHERE enc AND wav IS NOT NULL AND NOT sealed")[0]["n"] if ring.strict else 0}
 
 
 def unlocked():
@@ -422,6 +426,7 @@ def unlocked():
 # ---------------------------------------------------------------- database
 db = sqlite3.connect(P("calls.db"), check_same_thread=False, isolation_level=None)
 db.row_factory = sqlite3.Row
+db.create_function("clear", 1, ring.clear)  # reads a text whether it is sealed or not; nothing while the keys are locked
 db.executescript("""
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS calls(
@@ -452,7 +457,7 @@ CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text T
 """)
 for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT",  # added after the first release
                "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL", "chan INTEGER DEFAULT 1",
-               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL", "morse TEXT", "clean INTEGER"):
+               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL", "morse TEXT", "clean INTEGER", "sealed INTEGER DEFAULT 0"):
     if column.split()[0] in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
         continue
     db.execute("ALTER TABLE calls ADD COLUMN " + column)
@@ -467,6 +472,9 @@ for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone T
 if "back" not in {r["name"] for r in db.execute("PRAGMA table_info(texts)")}:
     db.execute("ALTER TABLE texts ADD COLUMN back INTEGER DEFAULT 0")  # 1 for recordings from before transcripts were on
 # "morse" is what a recording says in Morse code: NULL until someone looked, "" if nothing.
+# "sealed" is 1 for a recording that is encrypted on the disk, and 2 if that was done with a key that is gone.
+db.execute("CREATE INDEX IF NOT EXISTS calls_sealed ON calls(sealed) WHERE sealed")
+db.execute("CREATE INDEX IF NOT EXISTS calls_unsealed ON calls(id) WHERE enc AND wav IS NOT NULL AND NOT sealed")
 db.execute("CREATE INDEX IF NOT EXISTS calls_place ON calls(start) WHERE lat IS NOT NULL")
 
 
@@ -529,10 +537,78 @@ def drop_clean(name):
         pass
 
 
+class Locked(Bad):
+    """Someone has to unlock the keys first."""
+
+
+def sound(path):
+    """The bytes of a recording, opened if it is sealed."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return ring.unseal(data)
+    except keyring.Shut:
+        raise Locked("The recordings of encrypted calls are locked. An administrator has to unlock the encryption keys." if ring.locked else "This recording was locked with a key that is gone.")
+
+
+def hide(text, enc):
+    """How a text about a call goes into the database."""
+    return ring.hide(text) if enc and ring.strict else text
+
+
+class Scratch:
+    """A temporary file for a download with encrypted calls in it. What reaches the disk is scrambled with a key that is never written."""
+
+    def __init__(self, folder):
+        self.f, self.key, self.at = tempfile.TemporaryFile(dir=folder), secrets.token_bytes(32), 0
+
+    def mix(self, data):
+        block, skip = divmod(self.at, 16)
+        c = Cipher(algorithms.AES(self.key), modes.CTR(block.to_bytes(16, "big"))).encryptor()
+        c.update(bytes(skip))
+        return c.update(data)
+
+    def write(self, data):
+        data = bytes(data)
+        self.f.seek(self.at)
+        self.f.write(self.mix(data))
+        self.at += len(data)
+        return len(data)
+
+    def read(self, n=-1):
+        self.f.seek(self.at)
+        out = self.mix(self.f.read(n))
+        self.at += len(out)
+        return out
+
+    def seek(self, to, whence=0):
+        self.at = to + (0 if whence == 0 else self.at if whence == 1 else self.f.seek(0, 2))
+        return self.at
+
+    def tell(self):
+        return self.at
+
+    def seekable(self):
+        return True
+
+    def flush(self):
+        self.f.flush()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+def scratch():
+    return Scratch(DATA) if ring.strict else tempfile.TemporaryFile(dir=DATA)
+
+
 def plain_audio(path):
     """A recording as 8 kHz mono 16-bit samples, whatever the decoder wrote."""
     try:
-        with wave.open(path, "rb") as f:
+        with wave.open(io.BytesIO(sound(path)), "rb") as f:
             width, channels, rate, data = f.getsampwidth(), f.getnchannels(), f.getframerate(), f.readframes(f.getnframes())
     except (wave.Error, EOFError, OSError):
         return b""

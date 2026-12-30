@@ -6,7 +6,7 @@ does not take any) and never keys. A spending limit is checked before every requ
 import calendar, collections, json, re, threading, time
 
 import alerts, incidents, users
-from core import Bad, P, db, lock, log, live, names, number, q, read_json, settings, write_private
+from core import Bad, P, db, hide, lock, log, live, names, number, q, read_json, ring, settings, write_private
 
 URL = "https://api.anthropic.com/v1/messages"
 # dollars per million tokens, in and out. Haiku costs five times as much for prompts over 100,000 tokens, so prompts stay below that.
@@ -125,9 +125,9 @@ def prompt():
 
 def transcript(ids, notes=()):
     """The log as text, oldest first, and which calls are in it."""
-    rows = q(f"""SELECT c.*, t.text AS said FROM calls c JOIN texts t ON t.call_id=c.id WHERE c.id IN ({users.marks(ids)}) AND t.text!='' ORDER BY c.start,c.id""", *ids)
+    rows = q(f"""SELECT c.*, clear(t.text) AS said FROM calls c JOIN texts t ON t.call_id=c.id WHERE c.id IN ({users.marks(ids)}) AND t.text!='' ORDER BY c.start,c.id""", *ids)
     # The last word on what goes out: only channels and talkgroups someone switched on, however the recap was asked for.
-    rows = [r for r in rows if wants(r["chan"], None if r["to_radio"] else r["tgt"]) and (conf["encrypted"] or not r["enc"])]
+    rows = [r for r in rows if r["said"] and wants(r["chan"], None if r["to_radio"] else r["tgt"]) and (conf["encrypted"] or not r["enc"])]
     n, chan, alias = names(), {c["id"]: c["name"] for c in settings["channels"]}, {}
     lines = [(x["at"], f"{time.strftime('%H:%M:%S', time.localtime(x['at']))} [note by staff] {x['text']}") for x in notes]
     for r in rows:
@@ -161,9 +161,14 @@ def make(ids, kind, chan=None, tgt=None, notes=()):
     title, body = split(ask(prompt(), text, LENGTHS[conf["length"]][1]))
     r = {"made": int(time.time()), "kind": kind, "chan": chan, "tgt": tgt, "start": rows[0]["start"], "end": max(x["end"] or x["start"] for x in rows), "title": title, "text": body,
          "model": MODELS[conf["model"]][0], "calls": json.dumps([x["id"] for x in rows])}
+    enc = any(x["enc"] for x in rows)
+    if enc and ring.locked:
+        raise Later("The encryption keys were locked meanwhile.")
+    kept = {**r, "title": hide(title, enc), "text": hide(body, enc)}
     with lock:
-        r["id"] = db.execute(f"INSERT INTO recaps({','.join(r)}) VALUES({','.join('?' * len(r))})", list(r.values())).lastrowid
+        r["id"] = db.execute(f"INSERT INTO recaps({','.join(r)}) VALUES({','.join('?' * len(r))})", list(kept.values())).lastrowid
     live.send({"t": "calls"})
+    r["enc"] = enc
     return r
 
 
@@ -273,7 +278,7 @@ def by_hand(b, role, who):
     if not r:
         raise Bad("There is too little to recap. Only calls with a transcript count, from channels and talkgroups where recaps are switched on" + ("." if conf["encrypted"] else ", and encrypted calls are left out unless an administrator allows them."))
     if inc:
-        q("INSERT INTO incident_items(incident,at,by,added,text) VALUES(?,?,?,?,?)", inc, r["end"], "Claude", int(time.time()), f"{r['title']}\n{r['text']}")
+        q("INSERT INTO incident_items(incident,at,by,added,text) VALUES(?,?,?,?,?)", inc, r["end"], "Claude", int(time.time()), hide(f"{r['title']}\n{r['text']}", r["enc"]))
     return {k: r[k] for k in ("id", "title", "text")}
 
 
@@ -318,6 +323,9 @@ def listing(role, lo, hi):
     out = []
     for r in q("SELECT * FROM recaps WHERE start<? AND end>=? ORDER BY start DESC LIMIT 200", hi, lo):
         ids = json.loads(r.pop("calls"))
+        r["title"], r["text"] = ring.clear(r["title"]), ring.clear(r["text"])
+        if r["title"] is None or r["text"] is None:
+            r["title"], r["text"] = "Locked recap", "It has encrypted calls in it. Unlock the encryption keys to read it."
         if not role.get("admin"):
             there = {x["id"] for x in q(f"SELECT id FROM calls WHERE id IN ({users.marks(ids)})", *ids)}
             mine = {x["id"] for x in q(f"SELECT id FROM calls WHERE id IN ({users.marks(ids)}) AND {w}", *ids, *args)}

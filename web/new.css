@@ -24,7 +24,7 @@
  & .primary,& #listen[aria-pressed=true]{border-color:transparent}
  & :is(input:not([type=checkbox],[type=range]),select,textarea){border-radius:4px}
  & thead th{font-size:12px;font-weight:500;text-transform:uppercase}
- & .tag,& .morse{border-radius:3px}& dialog{box-shadow:0 24px 60px -20px oklch(10% .02 70/.6)}
+ & #needs>div{border-radius:6px}& .tag,& .morse{border-radius:3px}& dialog{box-shadow:0 24px 60px -20px oklch(10% .02 70/.6)}
  & .swatches label,& #strip,& #toast,& .plan,& .big-meter,& .big-meter i,& .meter,& .meter i,& .ranks i,& .heat i,& .get,& #tl-body button{border-radius:3px}
  & tr:is(:hover,.now) td:is(:first-child,:last-child){border-radius:0}
  /* On the air, the whole panel turns blue and the name takes over. It is the one loud thing on the page. */

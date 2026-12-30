@@ -238,14 +238,19 @@ the ID and key columns as Text first, or it will quietly damage them. Delete the
 
 Keys never appear in the web page again after you save them. Choose how they are stored under Settings, Encryption keys:
 
-| | On the SD card or disk | After a reboot or power cut |
-|---|---|---|
-| **As a file** (default) | Not encrypted, in `/var/lib/convwatch`, readable only by the service and root | Works by itself |
-| **Locked with a passphrase** | Encrypted with AES-256-GCM. The passphrase goes through scrypt and is never stored | Encrypted calls stay muted until an administrator types the passphrase |
-| **In memory only** | Never written, only the names and key IDs | Enter or import the keys again |
+| | Keys | Recordings and transcripts of encrypted calls | After a reboot or power cut |
+|---|---|---|---|
+| **As a file** (default) | Not encrypted, in `/var/lib/convwatch`, readable only by the service and root | Not encrypted | Works by itself |
+| **Locked with a passphrase** | Encrypted on the disk | Encrypted on the disk | Encrypted calls are muted and their recordings locked until an administrator types the passphrase |
+| **In memory only** | Never written, only the names and key IDs | Encrypted on the disk | Type the passphrase for the recordings, then enter or import the keys again |
 
-Updates and restarts of ConvWatch itself do not lock or lose keys, only a reboot or power cut does. An alert goes out when that
-happens, if a destination has "This computer runs low or hot" ticked. **Lock now** does it by hand.
+The passphrase goes through scrypt and is never stored. Everything is encrypted with AES-256-GCM. Clear and analog calls stay as they are.
+When you switch, ConvWatch encrypts the recordings you already have in the background, and the page shows how many are left. Going back to
+As a file decrypts them again. **If you lose the passphrase, those recordings and keys are gone.**
+
+Updates and restarts of ConvWatch itself do not lock or lose keys, only a reboot or power cut does. **Lock now** does it by hand. While
+something waits for you, a notice stays on top of every page, and alert destinations with "Something needs you" ticked get a message, with
+reminders every few hours until it is solved. Choose how often under Settings, Alerts.
 
 P25 systems with a KMF (key management facility) replace their TEKs (traffic encryption keys) regularly. An encrypted call can be
 decrypted at any later time by someone who recorded the radio signal and gets hold of its TEK. In memory only leaves no such copy
@@ -253,12 +258,16 @@ behind. ConvWatch does not receive keys over the air (OTAR), so enter or import 
 
 What this does not protect:
 
-- **Recordings and transcripts of encrypted calls are stored decrypted.** Anyone who takes the disk or SD card has them.
-- **Someone who is root while the computer runs** can read the keys from its memory. The decoder needs them there.
-- **Keys that were stored as a file before.** ConvWatch deletes them when you switch, but deleted data can sometimes be recovered from an
+- **Who called whom and when.** The call log, radio IDs and names are not encrypted.
+- **Someone who is root while the keys are unlocked** can read them from memory. The decoder needs them there.
+- **What leaves this computer.** Alerts, recaps by Claude and MQTT still send what you turned on for them, a transcript helper still gets the
+  audio, and anything you download or export is not encrypted.
+- **What was stored before you switched.** ConvWatch overwrites and deletes it, and the next update removes such transcripts from the backups that
+  updates make, but deleted data can sometimes be recovered from an
   SD card. For keys that matter, change them in the radios, or start with a new card.
 - **Swap.** A computer that is low on memory may move some of it to its disk. The page warns if swap on a disk is turned on.
-- **Going back to a version before 1.18.** It cannot read locked keys, so encrypted calls are muted until you update again.
+- **Going back to a version before 1.18.** It cannot read locked keys or recordings, and shows locked
+  transcripts as a row of random letters. All of it works again after you update.
 
 ConvWatch cannot tell a wrong key from a right one. If decoded calls sound like noise, check the key.
 

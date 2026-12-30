@@ -38,7 +38,7 @@
   </header>
   <main>
     <a id="strip" href="#settings/updates" hidden><b></b><span></span><i></i></a>
-    <a id="lowbar" href="#settings/system" hidden></a>
+    <div id="needs" role="status" hidden></div>
     <div id="alarms"></div>
     <div id="offer" class="card offer" hidden><p>You signed in with a one-time code. Save a passkey on this device to come back without one.</p><button id="offer-yes" class="primary">Save a passkey</button><button id="offer-no">Not now</button></div>
     <h1 id="title"></h1>
@@ -179,14 +179,14 @@
           <p class="hint">Have a lot of keys? Import a key container from KFDtool or kfdekc (.ekc), or <a href="convwatch-keys-sample.csv" download>download the sample CSV</a>, fill it out, and import it.</p></div>
         <form class="card" id="f-ring"><div class="head"><h2>How keys are kept</h2><button type="button" id="keys-lock">Lock now</button></div>
           <div class="ways"><label class="check"><input type="radio" name="mode" value="open"><span><b>As a file</b><small>Works by itself after a power cut. Someone who takes the SD card or disk has the keys.</small></span></label>
-            <label class="check"><input type="radio" name="mode" value="locked"><span><b>Locked with a passphrase</b><small>Encrypted on the disk. After a reboot or power cut, encrypted calls stay muted until an administrator types the passphrase here. Updates do not lock them.</small></span></label>
-            <label class="check"><input type="radio" name="mode" value="memory"><span><b>In memory only</b><small>Never written to the disk. After a reboot or power cut you enter or import them again. Names and key IDs stay. Fits traffic keys that a KMF replaces regularly.</small></span></label></div>
+            <label class="check"><input type="radio" name="mode" value="locked"><span><b>Locked with a passphrase</b><small>Encrypted on the disk. Recordings and transcripts of encrypted calls are encrypted too. After a reboot or power cut, encrypted calls stay muted and their recordings stay locked until an administrator types the passphrase here. Updates do not lock them.</small></span></label>
+            <label class="check"><input type="radio" name="mode" value="memory"><span><b>In memory only</b><small>Keys are never written to the disk. After a reboot or power cut you enter or import them again. Fits traffic keys that a KMF replaces regularly. The passphrase protects the recordings and transcripts of encrypted calls.</small></span></label></div>
           <div class="grid" id="ring-phrases"><label id="ring-current">Passphrase now <input name="current" type="password" autocomplete="off"></label><label class="ring-new">New passphrase (12 characters or more) <input name="passphrase" type="password" minlength="12" autocomplete="new-password"></label><label class="ring-new">New passphrase again <input name="again" type="password" autocomplete="new-password"></label></div>
-          <p class="hint ring-new">Nobody can open the keys without the passphrase, not even you. Keep it in a password manager, away from this computer.</p>
-          <p class="hint" id="ring-card">Keys that were on the SD card or disk before can sometimes still be recovered from it, even after ConvWatch deletes them. For keys that matter, change them in the radios after switching, or start with a new card.</p>
-          <p class="hint warn" id="ring-swap" hidden>This computer can move memory to its disk when it runs low (swap). Turn swap off, or use zram, if keys must never touch the disk.</p>
-          <p class="hint">This protects the keys, not what was heard. Recordings and transcripts of encrypted calls are stored decrypted. Someone who is root on this computer while it runs can still reach the keys.</p>
-          <p class="err" role="alert"></p><button class="primary" id="ring-save">Save</button></form>
+          <p class="hint ring-new">Without the passphrase nobody can open the keys or these recordings, not even you. Keep it in a password manager, away from this computer.</p>
+          <p class="hint" id="ring-card">ConvWatch also encrypts the recordings that are already here. What was on the SD card or disk before can sometimes still be recovered from it, even after ConvWatch overwrites it. For keys that matter, change them in the radios after switching, or start with a new card.</p>
+          <p class="hint warn" id="ring-swap" hidden>This computer can move memory to its disk when it runs low (swap). Turn swap off, or use zram, if keys and calls must never touch the disk.</p>
+          <p class="hint">This protects what is on the disk. Someone who is root on this computer while it is unlocked can still reach everything. Alerts, recaps and MQTT still send out what you turned on for them, and a transcript helper still gets the audio.</p>
+          <p class="hint" id="ring-work" role="status" hidden></p><p class="err" role="alert"></p><button class="primary" id="ring-save">Save</button></form>
       </section>
       <section data-cat="people" data-title="Users and roles" data-icon="users" data-admin hidden>
         <div class="card"><div class="head"><h2>Users</h2><button type="button" class="primary" id="adduser">Add user</button></div><div id="userlist" class="items"></div>
@@ -247,6 +247,9 @@
         <div class="card"><div class="head"><h2>Alerts</h2><button type="button" class="primary" id="addalert">Add a destination</button></div>
           <p class="hint">Messages carry text such as the radio, talkgroup and time. Audio and keys are never sent. If this computer loses power or internet, no alert can go out, so do not count on this for safety.</p>
           <div id="alert-list" class="items"></div><p id="alert-none" class="empty">Nothing is sent anywhere yet.</p></div>
+        <form id="f-remind" class="card"><h2>When something needs you</h2><p class="hint">Locked keys, keys to enter again and similar show on top of every page. They also go to every destination with &ldquo;Something needs you&rdquo; ticked, once when it starts and once when it is solved.</p>
+          <div class="grid"><label>Remind until it is solved <select name="remind_hours"><option value="0">Never</option><option value="1">Every hour</option><option value="4">Every 4 hours</option><option value="12">Every 12 hours</option><option value="24">Every day</option></select></label></div>
+          <p class="err" role="alert"></p><button class="primary">Save</button></form>
         <form id="f-report" class="card"><h2>Weekly summary</h2><p id="report-off" class="hint" hidden>Off. Edit a destination above and tick Weekly summary to turn it on. The full version is always under <a href="#reports">Reports</a>.</p><div class="when"><div class="grid"><label>Day <select name="report_day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
           <label>Hour (0 to 23) <input name="report_hour" type="number" min="0" max="23"></label></div><p class="hint">It covers the seven days before and goes to every destination with Weekly summary ticked. The full version is always under <a href="#reports">Reports</a>.</p>
           <p class="err" role="alert"></p><button class="primary">Save</button></div></form>

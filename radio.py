@@ -186,6 +186,34 @@ class Channel:
         if not self.tag:
             status[self.id] = dict(BLANK)
 
+    @property
+    def catch(self):
+        """Where the decoder writes recordings. With protected keys that is memory, so nothing it decrypted touches the disk."""
+        if not ring.strict or self.mode in ("analog", "am"):
+            return self.dir
+        d = os.path.join(ring.shm, "audio", str(self.id))
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def store(self, wav, enc):
+        """Bring a finished recording from memory to the disk, sealed if the call was encrypted. Returns the name it can be played under."""
+        name = os.path.basename(wav)
+        caught, there = os.path.join(ring.shm, "audio", str(self.id), name), os.path.join(self.dir, name)
+        if not os.path.isfile(caught):
+            return wav if os.path.isfile(there) or not ring.strict else None, 0  # memory is empty after a power cut
+        with open(caught, "rb") as f:
+            data = f.read()
+        if enc:
+            if ring.strict and not ring.vault:  # locked while this one was on the air
+                os.remove(caught)
+                return None, 0
+            data = ring.seal(data) if ring.strict else data
+        with open(there + ".part", "wb") as f:
+            f.write(data)
+        os.replace(there + ".part", there)
+        os.remove(caught)
+        return wav, int(bool(enc and ring.strict))
+
     def set(self, **kw):
         s = status.get(self.id)
         if s is not None and any(s.get(k) != v for k, v in kw.items()):
@@ -244,7 +272,7 @@ class Channel:
                   "--analog-record-max-gap-ms", "1000"]
             if s["tone"] and not am:
                 a += ["--tone-allow", s["tone"]]
-        a += ["-o", f"udp:127.0.0.1:{self.audio_port}", "-P", "-7", self.dir, "--wav-journal", self.journal,
+        a += ["-o", f"udp:127.0.0.1:{self.audio_port}", "-P", "-7", self.catch, "--wav-journal", self.journal,
               "--api", str(self.api_port), "--api-token-file", self.token]
         if any(v["key"] for v in keys.values()) and self.mode not in ("analog", "am"):
             a += ["-K", ring.csv]
@@ -564,11 +592,21 @@ class Channel:
                 uid = f"{r['instance']}-{r['slot']}-{r['row']}"
                 wav = self.prefix + os.path.basename(r["file"])
                 with lock:
-                    hit = db.execute("UPDATE calls SET wav=?, ms=? WHERE uid=?", (wav, r["duration_ms"], uid)).rowcount
-                    if not hit and time.time() - seen > 10:  # the event was missed: rebuild the row from the journal
+                    row = db.execute("SELECT enc FROM calls WHERE uid=?", (uid,)).fetchone()
+                    late = not row and time.time() - seen > 10
+                    if row or late:  # nobody knows whether a late one was encrypted, so it is treated as if
+                        try:
+                            wav, sealed = self.store(wav, late or row["enc"])
+                        except OSError as e:
+                            log("recording:", repr(e))
+                            if time.time() - seen < 600:  # a full disk: the cleanup makes room
+                                continue
+                            wav, sealed = None, 0
+                    hit = row and db.execute("UPDATE calls SET wav=?, ms=?, sealed=? WHERE uid=?", (wav, r["duration_ms"], sealed, uid)).rowcount
+                    if late:  # the event was missed: rebuild the row from the journal
                         num = lambda v: int(v) if str(v).isdigit() else 0
-                        db.execute("INSERT OR IGNORE INTO calls(uid,start,end,src,tgt,kind,wav,ms,chan) VALUES(?,?,?,?,?,?,?,?,?)",
-                                   (uid, r["start"], r["t"], num(r["source"]), num(r["target"]), "voice", wav, r["duration_ms"], self.id))
+                        db.execute("INSERT OR IGNORE INTO calls(uid,start,end,src,tgt,kind,wav,ms,chan,sealed) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                   (uid, r["start"], r["t"], num(r["source"]), num(r["target"]), "voice", wav, r["duration_ms"], self.id, sealed))
                         hit = 1
                 if hit:
                     del waiting[i]

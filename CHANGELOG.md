@@ -5,6 +5,8 @@ Newest first. ConvWatch shows this list under Settings, Updates and backup.
 ## 1.18 (not released yet)
 
 - New: choose how encryption keys are kept, under Settings, Encryption keys. As a file like before, locked with a passphrase, or in memory only so they never reach the SD card. Locked keys need the passphrase after a reboot or power cut, not after an update.
+- New: with either of the two protected ways, recordings, transcripts and recaps of encrypted calls are encrypted as well, including the ones you already have. They play as usual while the keys are unlocked, and need the passphrase after a reboot. New recordings go through memory, so they never reach the SD card in the clear.
+- New: a notice on top of every page when something needs you, such as locked keys, with how many encrypted calls were missed since. The same goes out as an alert, with reminders until it is solved. Destinations that had "This computer runs low or hot" ticked get it too. Change that, and how often it reminds, under Settings, Alerts.
 - New: Import keys opens encrypted key containers (.ekc) from KFDtool and kfdekc, with their password.
 - Changed: the decoder's copy of the key list is now always in memory. The copies of keys in the backups that updates make are gone. Going back to an earlier version never used them.
 
