@@ -1,4 +1,15 @@
 {
  "url": "https://github.com/megahertzok/convwatch/releases/download/noise-1",
- "files": {}
+ "files": {
+  "aarch64": {
+   "name": "convwatch-noise-aarch64.tar.xz",
+   "sha256": "26798da9e5bb49487b3e50d5063a60c8a43377a37d90aa669512532251903ade",
+   "bytes": 10623340
+  },
+  "x86_64": {
+   "name": "convwatch-noise-x86_64.tar.xz",
+   "sha256": "7870a4fa24e0fcc17d23989896641c741ec0e91f41069bc2f1739c5e16d5d6db",
+   "bytes": 11186964
+  }
+ }
 }
