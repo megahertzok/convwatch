@@ -118,7 +118,7 @@ function drawChannels() {
     const meter = (l, v) => el('div', {}, el('dt', {textContent: l}), el('dd', {textContent: v ?? '–'}));
     const box = el('div', {className: ['channel', many ? 'small' : '', me.admin ? 'admin' : '', look].join(' ')},
       el('div', {className: 'who'}, el('span', {className: 'cname', textContent: c.name + ', ' + c.frequency_mhz.toFixed(4) + ' MHz'}), el('div', {className: 'chan-calls'}, ...rows.map(x => el('div', {}, el('b', {}, ...[x.main].flat()), el('span', {textContent: x.sub}))))),
-      el('dl', {className: 'meters'}, meter('SNR', on && s.snr != null ? s.snr.toFixed(1) + ' dB' : null), ...(c.mode === 'p25' || c.mode === 'both' ? [meter('Voice errors', on && s.voice_errs != null ? s.voice_errs + ' /frame' : null)] : []), meter('Freq. offset', on && s.cfo != null ? s.cfo + ' Hz' : null)));
+      el('dl', {className: 'meters'}, meter('SNR', on && s.snr != null ? s.snr.toFixed(1) + ' dB' : null), ...(hears(c, 'p25') ? [meter('Voice errors', on && s.voice_errs != null ? s.voice_errs + ' /frame' : null)] : []), meter('Freq. offset', on && s.cfo != null ? s.cfo + ' Hz' : null)));
     if (me.admin) {
       const off = isPaused(c), b = el('button', {type: 'button', className: 'mute hold'}, icon(off ? 'play' : 'pause')); b.title = off ? 'Resume' : 'Pause'; b.setAttribute('aria-label', (off ? 'Resume ' : 'Pause ') + c.name);
       b.onclick = guard(async () => off ? resume(c) : pauseChannel(c)); box.append(b);

@@ -119,7 +119,7 @@ const drawWatch = () => drawRules('#watch-list', ['enc', 'unknown', 'skip', 'qui
   return {top: [...(voice ? [['enc', enc, el('label', {}, 'Encryption watchdog', encS)]] : []), ['unknown', ...tick('unknown', 'Flag unknown radios')], ['skip', ...tick('skip', 'Keep new radio IDs off the Radios list')], ['quiet', () => quiet.value || 0, el('label', {}, 'Alert after hours of silence', quiet)]],
     cols: r => { const e = encPick(r.enc, true), u = three(r.unknown), k = three(r.skip); return [['enc', e[0], 'Encryption', e[1]], ['unknown', u[0], 'Flag unknown radios', u[1]], ['skip', k[0], 'Keep IDs off the list', k[1]]]; }};
 });
-const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on));
+const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)) || last.alerts.some(p => p.on && p.tone_words && !p.short);
 const drawTexts = async () => {
   const cl = last.claude.on; for (const e of ['#tq-settings', '#f-speech', '#helper']) $(e).hidden = !textOn(); $('#text-off').hidden = textOn() || !S.channels.length;
   await drawRules('#text-list', cl ? ['text', 'recap'] : ['text'], SAME, ({tick, three}) => ({top: [['text', ...tick('text', 'Make transcripts')], ...(cl ? [['recap', ...tick('recap', 'Recap with Claude')]] : [])],
@@ -127,12 +127,12 @@ const drawTexts = async () => {
 };
 
 // ---- paging tones: every pair that was named, entered or heard, and who hears about it
-const hz = t => t.split('/').join(' then ') + ' Hz', usualFor = named => last.alerts.filter(p => p.on && p.events.includes('tone') && (named || !p.named_tones));
+const hz = t => t.split('/').join(' then ') + ' Hz', listens = (p, t) => p.events.includes('tone') && (p.tones ? p.tones.includes(t?.key) : !!t?.name || !p.named_tones), usualFor = t => last.alerts.filter(p => p.on && listens(p, t));
 async function drawTones() {
-  const {pairs, analog} = await api('tones'), mine = pairs.filter(t => t.name || t.saved), rest = pairs.filter(t => !t.name && !t.saved);
-  const goes = t => { const to = t.to ? last.alerts.filter(p => t.to.includes(p.id)) : usualFor(!!t.name), names_ = to.map(p => p.name + (p.on ? '' : ' (turned off)')).join(', '); return names_ ? 'Alerts go to ' + names_ : t.to ? 'No alerts, on purpose' : 'No alerts yet. No destination has Paging tones ticked'; };
+  const {pairs, on} = await api('tones'), mine = pairs.filter(t => t.name || t.saved), rest = pairs.filter(t => !t.name && !t.saved);
+  const goes = t => { const to = t.to ? last.alerts.filter(p => t.to.includes(p.id)) : usualFor(t), names_ = to.map(p => p.name + (p.on ? '' : ' (turned off)')).join(', '); return names_ ? 'Alerts go to ' + names_ : t.to ? 'No alerts, on purpose' : 'No alerts yet. No destination listens for it'; };
   const heard = t => t.heard ? `Heard ${t.heard} ${t.heard === 1 ? 'time' : 'times'}, last ${when(t.last)}` + (S.channels.length > 1 && t.chan ? ' on ' + chanName(t.chan) : '') : 'Not heard yet';
-  $('#tone-where').replaceChildren(...(analog.length ? [`Listening on ${analog.join(', ')}. `] : ['No analog channel is turned on, so nothing can be heard yet. Add one under ', el('a', {href: '#settings/channels', textContent: 'Channels'}), '. ']), ...(last.alerts.length ? [] : ['To get messages, first add a destination under ', el('a', {href: '#settings/alerts', textContent: 'Alerts'}), '.']));
+  $('#tone-where').replaceChildren(...(on.length ? [`Listening on ${on.join(', ')}. `] : ['No analog or P25 channel is turned on, so nothing can be heard yet. Add one under ', el('a', {href: '#settings/channels', textContent: 'Channels'}), '. ']), ...(last.alerts.length ? [] : ['To get messages, first add a destination under ', el('a', {href: '#settings/alerts', textContent: 'Alerts'}), '.']));
   $('#tone-list').replaceChildren(...mine.map(t => item(t.name || hz(t.tone), [t.name ? `${hz(t.tone)}. ${heard(t)}` : heard(t), goes(t)], t.to && !t.to.length ? 'off' : '', button('Edit', () => editTone(t))))); $('#tone-none').hidden = mine.length > 0;
   $('#tone-new').hidden = !rest.length; const row = t => item(hz(t.tone), heard(t), '', button('Name it', () => editTone(t)));
   $('#tone-heard').replaceChildren(...rest.slice(0, 12).map(row), ...(rest.length > 12 ? [el('details', {}, el('summary', {textContent: `${rest.length - 12} more`}), el('div', {className: 'items'}, ...rest.slice(12, 200).map(row)))] : []));
@@ -143,12 +143,12 @@ function editTone(t) {
     if (who === 'only' && !to.length) throw new Error('Pick at least one destination, or choose Nobody.');
     await api('tones', {key: t?.key ?? null, a: f.elements.a.value.trim(), b: f.elements.b.value.trim(), name: f.elements.name.value, to}); toast('Tone pair saved'); drawTones.soon = true;
   }, t && (t.name || t.saved) ? async () => { if (!confirm(`Remove ${t.name || hz(t.tone)}?` + (t.heard ? ' It was heard on the air, so it stays in the list of pairs without a name.' : ''))) return false; await api('tones/remove', {key: t.key}); } : null);
-  const [a, b] = (t?.tone || '').split('/'); f.elements.name.value = t?.name || ''; f.elements.a.value = a || ''; f.elements.b.value = b || ''; f.elements.a.readOnly = f.elements.b.readOnly = !!t?.heard;
+  const [a, b] = (t?.tone || '').split('/'); f.elements.name.value = t?.name || ''; f.elements.a.value = a || ''; f.elements.b.value = b || ''; f.elements.a.readOnly = f.elements.b.readOnly = !!t?.heard && !t.rough; $('#tone-rough').hidden = !t?.rough;
   f.elements.who.value = !t?.to ? 'usual' : t.to.length ? 'only' : 'none'; f.querySelector('[value=only]').disabled = !last.alerts.length;
   f.querySelector('.dests').replaceChildren(...last.alerts.map(p => el('label', {className: 'check'}, el('input', {type: 'checkbox', value: p.id, checked: !!t?.to?.includes(p.id)}), ' ' + p.name + (p.on ? '' : ' (turned off)'))));
   const shape = () => {
-    const who = f.elements.who.value, to = usualFor(!!f.elements.name.value.trim()).map(p => p.name).join(', '); f.querySelector('.picks_').hidden = who !== 'only';
-    $('#tone-usual').replaceChildren(...(!last.alerts.length ? ['There is no destination yet. Add one under ', el('a', {href: '#settings/alerts', textContent: 'Alerts', onclick: () => $('#tone-dialog').close()}), ', then come back.'] : who === 'usual' ? [to ? `Right now that is ${to}.` : 'Right now no destination has Paging tones ticked, so nobody is told.'] : who === 'only' ? ['They get it even if Paging tones is not ticked for them. Their days and hours still count.'] : []));
+    const who = f.elements.who.value, to = usualFor({key: t?.key, name: f.elements.name.value.trim()}).map(p => p.name).join(', '); f.querySelector('.picks_').hidden = who !== 'only';
+    $('#tone-usual').replaceChildren(...(!last.alerts.length ? ['There is no destination yet. Add one under ', el('a', {href: '#settings/alerts', textContent: 'Alerts', onclick: () => $('#tone-dialog').close()}), ', then come back.'] : who === 'usual' ? [to ? `Right now that is ${to}.` : 'Right now no destination listens for it, so nobody is told.'] : who === 'only' ? ['They get it whatever is chosen for them under Alerts. Their days and hours still count.'] : []));
   };
   f.onchange = shape; f.elements.name.oninput = shape; shape();
 }
@@ -218,16 +218,17 @@ function drawAlerts(d) {
   $('#alert-list').replaceChildren(...d.alerts.map(p => {
     const mail = p.kind === 'm365' || p.kind === 'google', st = p.status, chans = p.chans ? p.chans.map(chanName).join(', ') || 'no channels' : '';
     const need = mail && !p.signed_in, now = need ? 'Not signed in yet' : st.error ? 'Last try failed: ' + st.error : st.ok ? 'Last sent ' + when(st.ok) : mail ? 'Sends as ' + p.account : '';
-    const btns = [...(mail ? [button(p.signed_in ? 'Sign in again' : 'Sign in', () => mailSignIn(p))] : []), ...(need ? [] : [button('Test', async () => { try { await api('alerts/test', {id: p.id}); toast('Sent. Check that it arrived.'); } finally { await init(); } })]), button('Edit', () => editAlert(p))];
+    const btns = [...(mail ? [button(p.signed_in ? 'Sign in again' : 'Sign in', () => mailSignIn(p))] : []), ...(need ? [] : [button('Test', async () => { try { await api('alerts/test', {id: p.id}); toast('Sent. Check that it arrived.'); } finally { await init(); } })]), button('Edit', guard(() => editAlert(p)))];
     const times = (p.from != null ? `. From ${p.from}:00 until ${p.to}:00` : '') + (p.days ? `. ${p.days.length} days a week` : '');
     return item(p.name, [p.events.map(e => d.alert_events[e]).join(', ') + (chans ? '. Only ' + chans : '') + times, p.on ? now : 'Turned off'], p.on ? '' : 'off', ...btns);
   }));
   $('#alert-none').hidden = d.alerts.length > 0; const weekly = d.alerts.some(p => p.on && p.events.includes('report')); $('#f-report .when').hidden = !weekly; $('#report-off').hidden = weekly; if (!drawAlerts.done) { fill($('#f-report'), S); drawAlerts.done = true; }
 }
-function editAlert(p) {
+async function editAlert(p) {
+  const {pairs} = await api('tones');
   let kind = p?.kind || 'discord', made;
   const f = openDialog('#alert-dialog', p ? 'Edit ' + p.name : 'Add a destination', async f => {
-    const o = {id: p?.id || '', kind, name: f.elements.name.value, on: !p || f.elements.on.checked, short: f.elements.short.checked, events: [...f.querySelectorAll('.events :checked')].map(i => i.value), named_tones: f.elements.named_tones.checked, tone_words: f.elements.tone_words.checked, days: [...f.querySelectorAll('.days :checked')].map(i => +i.value), from: f.elements.from.value, to: f.elements.to.value, chans: f.elements.allchans.checked ? null : [...f.querySelectorAll('.achans :checked')].map(i => +i.value)};
+    const o = {id: p?.id || '', kind, name: f.elements.name.value, on: !p || f.elements.on.checked, short: f.elements.short.checked, events: [...f.querySelectorAll('.events :checked')].map(i => i.value), named_tones: f.elements.which.value === 'named', tones: f.elements.which.value === 'picked' ? [...f.querySelectorAll('.tonepicks :checked')].map(i => +i.value) : null, tone_words: f.elements.tone_words.checked, days: [...f.querySelectorAll('.days :checked')].map(i => +i.value), from: f.elements.from.value, to: f.elements.to.value, chans: f.elements.allchans.checked ? null : [...f.querySelectorAll('.achans :checked')].map(i => +i.value)};
     for (const i of f.querySelectorAll('.fields [name]')) o[i.name] = i.value;
     made = (await api('alerts', o)).id; toast('Saved');
     if (kind === 'm365' || kind === 'google') setTimeout(() => { const n = last.alerts.find(x => x.id === made); if (n && !n.signed_in) mailSignIn(n); }, 400);
@@ -237,7 +238,16 @@ function editAlert(p) {
   f.elements.name.value = p?.name || ''; f.elements.short.checked = !!p?.short; f.elements.on.checked = !p || p.on; f.elements.on.parentElement.hidden = !p;
   f.querySelector('.events').replaceChildren(...Object.entries(last.alert_events).map(([k, t]) => tick(k, t, p ? p.events.includes(k) : !['unknown', 'command', 'recap', 'keyword'].includes(k))));
   const tones = () => f.querySelector('.tonesopt').hidden = !f.querySelector('.events [value=tone]').checked; f.querySelector('.events').onchange = tones; tones();
-  f.elements.named_tones.checked = !!p?.named_tones; f.elements.tone_words.checked = !!p?.tone_words;
+  f.elements.which.value = p?.tones ? 'picked' : p?.named_tones ? 'named' : 'all'; f.elements.tone_words.checked = p ? !!p.tone_words : true;
+  // A pair that was given destinations of its own on the Paging tones page goes to those, so the ticks show what really happens.
+  const gets = t => t.to ? !!p && t.to.includes(p.id) : !!p?.tones?.includes(t.key), listed = pairs.filter(t => t.name || t.saved || gets(t)), others = pairs.filter(t => !listed.includes(t)).slice(0, 30);
+  const pairTick = t => tick(t.key, t.name ? `${t.name} (${hz(t.tone)})` : hz(t.tone), gets(t));
+  f.querySelector('.tonepicks').replaceChildren(...listed.map(pairTick), ...(others.length ? [el('details', {open: !listed.length}, el('summary', {textContent: 'Heard, not named yet'}), ...others.map(pairTick))] : []));
+  const whichTones = () => {
+    const w = f.elements.which.value, apart = pairs.filter(t => t.to && !(p && t.to.includes(p.id))).map(t => t.name || hz(t.tone)); f.querySelector('.tonepicks').hidden = w !== 'picked' || !pairs.length;
+    f.querySelector('.tonenote').replaceChildren(...(w === 'picked' ? pairs.length ? [] : ['No tones are in the list yet. They show up when they are heard, or add them under ', el('a', {href: '#settings/tones', textContent: 'Paging tones', onclick: () => $('#alert-dialog').close()}), '.'] : apart.length ? [`Not ${apart.join(', ')}: ${apart.length > 1 ? 'those have' : 'that one has'} destinations of ${apart.length > 1 ? 'their' : 'its'} own.`] : [])); f.querySelector('.tonenote').hidden = !f.querySelector('.tonenote').childNodes.length;
+  };
+  for (const i of f.elements.which) i.onchange = whichTones; whichTones();
   f.querySelector('.days').replaceChildren(...'Monday Tuesday Wednesday Thursday Friday Saturday Sunday'.split(' ').map((t, i) => tick(i, t, !p?.days || p.days.includes(i))));
   for (const s of f.querySelectorAll('.hours')) { s.replaceChildren(opt('', 'Any time'), ...Array.from({length: 24}, (_, h) => opt(h, String(h).padStart(2, '0') + ':00'))); s.value = p?.[s.name] ?? ''; }
   f.elements.allchans.checked = !p || p.chans === null; f.elements.allchans.onchange = () => f.querySelector('.achans').hidden = f.elements.allchans.checked; f.elements.allchans.onchange();
@@ -256,7 +266,7 @@ function editAlert(p) {
   }
   pick.onchange = shape; shape();
 }
-$('#addalert').onclick = () => editAlert();
+$('#addalert').onclick = guard(() => editAlert());
 function mailSignIn(p) {
   const d = $('#mail-dialog'), body = d.querySelector('.body'), err = d.querySelector('.err'), who = p.kind === 'm365' ? 'Microsoft' : 'Google'; let live = true, timer;
   d.querySelector('h2').textContent = 'Sign in to ' + who; d.querySelector('.cancel').onclick = () => d.close(); d.onclose = () => { live = false; clearTimeout(timer); };

@@ -1,10 +1,11 @@
 """Runs the receivers. Each channel has its own DSD-neo. A dongle with one channel is opened by DSD-neo directly; a dongle
 with several is opened by cwtuner, which hands each decoder its own channel and hops only when they do not fit together.
+A channel that is both digital and analog has two decoders, and a Splitter that gives each one its own share of the signal.
 """
 import array, collections, json, os, re, secrets, select, socket, subprocess, threading, time
 
-import alerts, hardware, mmdvm, signaling, transcribe
-from core import DATA, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
+import alerts, hardware, mmdvm, pager, signaling, transcribe
+from core import DATA, MIXED, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DSD = os.environ.get("CONVWATCH_DSD", "/opt/dsd-neo/bin/dsd-neo")
@@ -132,6 +133,10 @@ def on_modem(ok, text):
 
 
 # ---------------------------------------------------------------- one channel
+# A frame that passed its checks: the NAC of P25 or the color code of DMR was read. Voice and noise do not get that far.
+DIGITAL = re.compile(r"Sync: +[+-]?(P25p1 +NAC/CC: [0-9A-F]{3};|DMR .*Color Code=\d\d)")
+
+
 def tone_text(row):
     v = row.get("receive_value") or 0
     if not row.get("receive_known"):
@@ -156,23 +161,29 @@ class Channel:
         (("no supported devices", "no matching", "no rtl", "no device"), "No RTL-SDR found. Check that the dongle is plugged in."),
         (("permission", "access denied"), "No permission to open the RTL-SDR. Unplug and replug it, or restart the server."))
 
-    def __init__(self, c, r, slot, tuned):
+    tag, side = "", None  # the analog half of a mixed channel has a tag for its file names, and its other half has it as side
+
+    def __init__(self, c, r, slot, tuned, free=None):
         self.c, self.r, self.id, self.slot, self.tuned = c, r, c["id"], slot, tuned
+        self.mode = MIXED.get(c["mode"], c["mode"])
         self.freq = round(c["frequency_mhz"] * 1e6)
         self.api_port, self.audio_port, self.iq_port = API_PORT + slot, AUDIO_PORT + 4 * slot, TUNER_PORT + slot
+        self.tuner_port = self.iq_port
         first = self.id == 1  # the first channel keeps the file names from before there were several
         self.dir = REC if first else os.path.join(REC, str(self.id))
         self.prefix = "" if first else f"{self.id}/"
-        self.journal = P("journal.jsonl" if first else f"journal-{self.id}.jsonl")
-        self.mark = P("journal.offset" if first else f"journal-{self.id}.offset")
-        self.token = P(f"api-{self.id}.token")
+        name = f"journal-{self.id}{self.tag}" if self.tag or not first else "journal"
+        self.journal, self.mark = P(name + ".jsonl"), P(name + ".offset")
+        self.token = P(f"api-{self.id}{self.tag}.token")
         self.proc, self.tones, self.wake, self.stopping = None, None, threading.Event(), False
         self.log, self.nac, self.again = collections.deque(maxlen=400), None, False
         self.recent, self.starts, self.mdc, self.site = {}, {}, collections.deque(maxlen=50), 0
         self.errs = collections.deque(maxlen=600)  # (when, voice errors per frame)
         self.timeline = collections.deque([(0, [])], maxlen=400)  # (when, calls): decides what a limited listener may hear
+        self.calls, self.digital = [], collections.deque(maxlen=400)  # what is on the air, and when digital frames were heard
         os.makedirs(self.dir, exist_ok=True)
-        status[self.id] = dict(BLANK)
+        if not self.tag:
+            status[self.id] = dict(BLANK)
 
     def set(self, **kw):
         s = status.get(self.id)
@@ -211,21 +222,21 @@ class Channel:
             a.append("--auto-ppm")
         # Locked C4FM matters: with automatic modulation DSD-neo often misses the header that
         # starts a call after idle time, which mutes the start of an encrypted call.
-        a.append({"p25": "-f1", "dmr": "-fs", "both": "-ft", "analog": "-fA"}[s["mode"]])
-        if s["mode"] in ("p25", "both"):
+        a.append({"p25": "-f1", "dmr": "-fs", "both": "-ft", "analog": "-fA"}[self.mode])
+        if self.mode in ("p25", "both"):
             a += {"c4fm": ["-mc"], "cqpsk": ["-mq"], "auto": []}[s["modulation"]]
             if s["nac"]:
                 a += ["--nac-allow", s["nac"].zfill(3)]
-        elif s["mode"] == "dmr":
+        elif self.mode == "dmr":
             a.append("-mc")
-        if s["mode"] in ("dmr", "both"):
+        if self.mode in ("dmr", "both"):
             if s["color_code"]:
                 a += ["--dcc-allow", s["color_code"]]
             if s["slot"] != "both":
                 a += ["--slot-allow", s["slot"]]
             if s["bp_key"]:
                 a += ["-b", s["bp_key"]]
-        if s["mode"] == "analog":
+        if self.mode == "analog":
             a += ["--squelch", s["squelch"] + (f"+{s['squelch_margin']}" if s["squelch_margin"] else ""),
                   "--nfm-bandwidth-hz", {"wide": "16000", "narrow": "11000"}[s["analog_width"]],
                   "--analog-record-max-gap-ms", "1000"]
@@ -233,11 +244,11 @@ class Channel:
                 a += ["--tone-allow", s["tone"]]
         a += ["-o", f"udp:127.0.0.1:{self.audio_port}", "-P", "-7", self.dir, "--wav-journal", self.journal,
               "--api", str(self.api_port), "--api-token-file", self.token]
-        if keys and s["mode"] != "analog":
+        if keys and self.mode != "analog":
             a += ["-K", P("keys.csv")]
         return a
 
-    def restart(self):
+    def restart(self):  # only for new keys, so the analog half carries on
         self.again = True
         self.wake.set()
         p = self.proc
@@ -266,6 +277,8 @@ class Channel:
                 line = self.ANSI.sub("", raw.decode("utf-8", "replace")).strip()
                 if m := re.search(r"NAC/CC: ([0-9A-F]{3});", line):
                     self.nac = int(m[1], 16)
+                if self.side and DIGITAL.search(line):
+                    self.digital.append(time.time())
                 try:
                     if self.on_line(line):
                         continue
@@ -469,9 +482,8 @@ class Channel:
                     "ms": a["elapsed_ms"], "slot": a["slot"] + 1 if a["protocol_label"] == "DMR" else None,
                     "kind": "analog" if analog else "private" if a["kind"] == 3 else "group",
                     "tone": tone_text(a) if analog else "", "have_key": self.playable(a)})
-            if calls or self.timeline[-1][1]:
-                self.timeline.append((now, calls))
-            self.set(calls=calls)
+            self.calls = calls
+            self.on_air(now)
         elif t == "metrics":
             r = lambda v, n=1: None if v is None else round(v, n)
             self.set(snr=r(m.get("snr_db")), cfo=r(m.get("cfo_hz"), 0))
@@ -480,6 +492,13 @@ class Channel:
             if v.get("valid"):
                 self.errs.append((time.time(), v["errs_per_frame"]))
             self.set(voice_errs=round(v["errs_per_frame"], 2) if v.get("valid") else None)
+
+    def on_air(self, now):
+        """The calls going on right now, from both halves of a mixed channel."""
+        calls = self.calls + (self.side.calls if self.side else [])
+        if calls or self.timeline[-1][1]:
+            self.timeline.append((now, calls))
+        self.set(calls=calls)
 
     def api_loop(self):
         while not self.stopping:
@@ -566,8 +585,8 @@ class Channel:
     # ---- audio
     def audio_loop(self):
         """Turn whatever the decoder sends into one format for browsers: 8 kHz mono, one stream per timeslot."""
-        analog, heard = self.c["mode"] == "analog", 0
-        if analog:
+        heard, ear = 0, pager.Ear(self.on_p25_tones) if self.mode in ("p25", "both") else None
+        if self.mode == "analog":
             try:
                 self.tones = subprocess.Popen([TONES], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 threading.Thread(target=self.tones_loop, daemon=True).start()
@@ -576,7 +595,10 @@ class Channel:
         while not self.stopping:
             ready = select.select(self.socks, [], [], 0.1)[0]
             now = time.time()
-            if not ready and heard and now - heard < 2:
+            if not ready and ear and heard and now - heard > .5:  # P25 voice comes in lumps, so a shorter gap is not its end
+                heard = 0
+                ear.quiet()
+            elif not ready and not ear and heard and now - heard < 2:
                 self.feed_tones(bytes(9600))  # a little silence after a call lets the last tone finish
             for sock in ready:
                 data = sock.recv(65536)
@@ -585,7 +607,10 @@ class Channel:
                     heard = now
                     self.feed_tones(pcm.tobytes())
                     pcm = array.array("h", (sum(pcm[i:i + 6]) // 6 for i in range(0, len(pcm) - 5, 6)))
-                if self.c["mode"] in ("dmr", "both") and len(pcm) == 320:  # two slots side by side
+                elif ear and len(pcm) == 160:  # some departments page over P25 voice
+                    heard = now
+                    ear.feed(pcm)
+                if self.mode in ("dmr", "both") and len(pcm) == 320:  # two slots side by side
                     one, two = pcm[::2], pcm[1::2]
                     if one == two:  # one call on both sides
                         audio.send((self.id, 0, now, one.tobytes()))
@@ -610,8 +635,15 @@ class Channel:
             except (ValueError, KeyError) as e:
                 log("tones:", repr(e))
 
+    def on_p25_tones(self, a, b):
+        try:
+            a, b = alerts.nearest(a, b)
+            self.on_tones({"t": "qc2" if b else "tone", "a": a, "b": b, "proto": "P25"})
+        except Exception as e:  # odd audio must never stop the sound
+            log("tones:", repr(e))
+
     def on_tones(self, t):
-        now = time.time()
+        now, proto = time.time(), t.get("proto", "Analog")
         if t["t"] == "mdc":
             m = signaling.describe_mdc(t)
             if m["src"]:
@@ -625,12 +657,13 @@ class Channel:
             frame = {**m, "kind": "Tones", "op": None, "mfid": None, "raw": m["tone"]}
         if m["sig"] == "tones":
             alerts.toned(self.id, m["tone"], now)
+            transcribe.paged(self.id)
         with lock:
             # Every burst is its own event, unlike P25 blocks, so nothing is merged here.
             db.execute("INSERT INTO frames(at,last,chan,kind,op,src,tgt,to_radio,sig,title,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                        (now, now, self.id, frame["kind"], frame["op"], m["src"], m["tgt"], int(m["to_radio"]), m["sig"], m["title"], frame["raw"]))
             if m["sig"] in signaling.CALL_LOG + ("tones",):
-                self.log_signal(m, now, "Analog")
+                self.log_signal(m, now, proto)
             elif m["sig"] == "ptt":  # the ID sent as the radio unkeys can arrive after the call was logged
                 db.execute("UPDATE calls SET src=? WHERE id=(SELECT MAX(id) FROM calls WHERE chan=? AND kind='analog') "
                            "AND src=0 AND end>=?", (m["src"], self.id, int(now) - 2))
@@ -645,6 +678,155 @@ class Channel:
         return (ids[0] if ids else 0), more
 
 
+# ---------------------------------------------------------------- digital and analog on one frequency
+class Splitter:
+    """Gives both decoders of a mixed channel the same signal, and the analog one only what is not digital.
+
+    To an analog receiver a digital signal is a loud buzz with a carrier, so it would be recorded and played as a call.
+    The analog decoder therefore runs a little late. By the time a piece of signal is its turn, the digital decoder has
+    said whether it was digital, and then the analog one gets the quiet of the empty channel in its place."""
+    LATE = .6            # seconds the analog half runs behind
+    BEFORE, AFTER = .1, .3  # a digital line comes this long after the start of its frame at most, and the frame goes on this long
+    PIECE = 960 * 4      # 20 ms of 48 kHz complex 16-bit samples
+
+    def __init__(self, source, sinks, digital):
+        self.source, self.digital, self.stopping = source, digital, False
+        self.doors, self.clients = [self.door(p) for p in sinks], [None, None]
+        self.waiting, self.quiet, self.power = collections.deque(), bytes(self.PIECE), None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    @staticmethod
+    def door(port):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
+        return s
+
+    def give(self, n, data):
+        c = self.clients[n]
+        try:
+            if c:
+                c.sendall(data)
+        except OSError:  # it stopped, or fell more than a second behind
+            c.close()
+            self.clients[n] = None
+
+    def is_digital(self, at):
+        return any(at - self.AFTER <= t <= at + self.LATE for t in list(self.digital))
+
+    def learn_quiet(self, piece):
+        """Remember the emptiest piece lately, to put where digital signals were. The analog squelch measures against it."""
+        x = array.array("h", piece)[::37]
+        power = sum(v * v for v in x) / len(x)
+        if power and (self.power is None or power <= self.power):
+            self.quiet, self.power = piece, power
+        elif self.power:
+            self.power *= 1.0005  # 3 dB in half a minute, so it follows the band
+
+    def release(self, now):
+        while self.waiting and self.waiting[0][0] <= now - self.LATE:
+            at, piece = self.waiting.popleft()
+            if self.is_digital(at):
+                piece = self.quiet
+            else:
+                self.learn_quiet(piece)
+            self.give(1, piece)
+
+    def run(self):
+        up, rest = None, b""
+        while not self.stopping:
+            if not up:
+                try:
+                    up, rest = socket.create_connection(("127.0.0.1", self.source), 1), b""
+                except OSError:
+                    pass
+            for s in select.select(self.doors + ([up] if up else []), [], [], .02 if up else .3)[0]:
+                if s is not up:
+                    n, c = self.doors.index(s), s.accept()[0]
+                    c.settimeout(1)
+                    if self.clients[n]:
+                        self.clients[n].close()
+                    self.clients[n] = c
+                    continue
+                try:
+                    data = up.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    up.close()
+                    up = None
+                    break
+                rest += data
+                while len(rest) >= self.PIECE:
+                    piece, rest = rest[:self.PIECE], rest[self.PIECE:]
+                    self.give(0, piece)
+                    self.waiting.append((time.time(), piece))
+            self.release(time.time())
+        for s in self.doors + self.clients + [up]:
+            if s:
+                s.close()
+
+    def stop(self):
+        self.stopping = True
+
+
+class Side(Channel):
+    """The analog half. Its calls, audio and troubles count as the channel's own."""
+    tag = "a"
+
+    def __init__(self, main, slot):
+        super().__init__({**main.c, "mode": "analog"}, main.r, slot, True)
+        self.main, self.trouble = main, ""
+
+    def set(self, **kw):
+        if "decoder" in kw:
+            self.trouble = kw.get("message", "") if kw["decoder"] == "error" else ""
+            self.main.set()
+
+    def note(self, line):
+        super().note(line)
+        self.main.note(line and "Analog: " + line)
+
+    def on_air(self, now):
+        self.main.on_air(now)
+
+
+class Mixed(Channel):
+    """A channel with P25 or DMR and analog FM on the same frequency."""
+
+    def __init__(self, c, r, slot, tuned, free):
+        super().__init__(c, r, slot, tuned)
+        self.own = {}
+        self.side, twin = Side(self, next(free)), next(free)
+        self.tuner_port = TUNER_PORT + twin  # the tuner's own port; the two decoders connect to the splitter
+        self.splitter = Splitter(self.tuner_port, [self.iq_port, self.side.iq_port], self.digital)
+
+    def set(self, **kw):
+        self.own.update({k: v for k, v in kw.items() if k in ("decoder", "message")})
+        side = self.side and self.side.trouble
+        if self.own.get("decoder") == "running" and side:
+            kw = {**kw, "decoder": "error", "message": side}
+        elif self.own:
+            kw = {**self.own, **kw}
+        super().set(**kw)
+
+    def begin(self):
+        self.splitter.thread.start()
+        super().begin()
+        self.side.begin()
+
+    def stop(self):
+        super().stop()
+        self.side.stop()
+        self.splitter.stop()
+
+    def finish(self):
+        super().finish()
+        self.side.finish()
+        self.splitter.thread.join(5)
+
+
 # ---------------------------------------------------------------- several channels on one dongle
 class Tuner:
     def __init__(self, r, chans):
@@ -655,7 +837,7 @@ class Tuner:
         self.argv = [TUNER, "-d", r["device"], "-s", str(p["rate"]), "-g", str(r["gain"]), "-p", str(r["ppm"]), "-b", str(int(r["bias_tee"])),
                      "-w", str(int(settings["scan_hang"] * 1000)), "-q", str(int(settings["scan_priority"] * 1000))]
         for c in chans:
-            self.argv += ["-c", f"{c.iq_port}:{c.freq}:{int(c.c['priority'])}"]
+            self.argv += ["-c", f"{c.tuner_port}:{c.freq}:{int(c.c['priority'])}"]
         for s in p["stops"]:
             self.argv += ["-t", f"{s['center']}:" + ",".join(str(slot[c["id"]]) for c in s["channels"])]
         tuners[r["id"]] = {"stops": self.stops, "stop": 0, "holding": False, "lap_ms": None, "error": "", "stuck": []}
@@ -794,7 +976,7 @@ def apply(restart_all=False):
         want, share = {}, {}
         for r in receivers.values():
             cs = [c for c in chans if c["receiver"] == r["id"]]
-            if r["source"] == "rtl" and len(cs) > 1:
+            if r["source"] == "rtl" and (len(cs) > 1 or any(c["mode"] in MIXED for c in cs)):
                 share[r["id"]] = json.dumps([r, scan, [(c["id"], c["frequency_mhz"], c["priority"]) for c in cs]])
             for c in cs:
                 quiet = {k: v for k, v in c.items() if k not in ("name", "priority", "paused")}
@@ -818,9 +1000,10 @@ def apply(restart_all=False):
         fresh = []
         for c in chans:
             if c["id"] not in running:
-                used = {x.slot for x in running.values()}
+                used = {y.slot for x in running.values() for y in (x, x.side) if y}
+                free = (n for n in range(99) if n not in used)
                 r = receivers[c["receiver"]]
-                running[c["id"]] = Channel(c, r, next(n for n in range(99) if n not in used), r["id"] in share)
+                running[c["id"]] = (Mixed if c["mode"] in MIXED else Channel)(c, r, next(free), r["id"] in share, free)
                 marks[c["id"]] = want[c["id"]]
                 fresh.append(running[c["id"]])
             else:
@@ -837,7 +1020,7 @@ def apply(restart_all=False):
 
 def keys_changed():
     for c in list(running.values()):
-        if c.c["mode"] != "analog":
+        if c.mode != "analog":
             c.restart()
 
 
@@ -852,7 +1035,7 @@ def shutdown():
 def tidy_journals():
     """Start fresh journals once every line of the old ones has been read."""
     for name in os.listdir(DATA):
-        if re.fullmatch(r"journal(-\d+)?\.jsonl", name):
+        if re.fullmatch(r"journal(-\d+a?)?\.jsonl", name):
             try:
                 if os.path.getsize(P(name)) == int(open(P(name[:-5] + "offset")).read()):
                     os.remove(P(name))

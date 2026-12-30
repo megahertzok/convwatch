@@ -6,7 +6,7 @@ Email goes through Microsoft Graph or the Gmail API with a sign-in that can only
 import base64, bisect, collections, hashlib, json, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 
-import mqtt
+import mqtt, pager
 from core import Bad, P, db, keys, lock, log, names, number, q, read_json, settings, write_private
 
 EVENTS = {
@@ -258,7 +258,7 @@ def send(event, title, text="", chan=None, plain="", **facts):
     """Hand one message to every destination that wants it. Never waits for the network."""
     outbox.put((event, title, text, chan, plain, facts))
     if event not in ("report", "recap"):
-        mqtt.event(event, title, text, {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said", "only")})
+        mqtt.event(event, title, text, {k: v for k, v in facts.items() if v not in (None, "") and k not in ("said", "pages")})
 
 
 def on_time(p, now=None):
@@ -276,17 +276,27 @@ def on_time(p, now=None):
     return p.get("days") is None or day in p["days"]
 
 
+def takes(p, chan, page):
+    """Whether a destination is told about one tone pair. Destinations given to the pair itself come first."""
+    if page.get("only") is not None:
+        return p["id"] in page["only"]
+    if "tone" not in p["events"] or (chan and p["chans"] is not None and chan not in p["chans"]):
+        return False
+    if p.get("tones") is not None:
+        return page.get("key") in p["tones"]
+    return bool(page.get("named")) or not p.get("named_tones")
+
+
+def wants_words(p):
+    """Whether what was said after the tones may go there."""
+    return bool(p["on"] and p.get("tone_words") and not p["short"])
+
+
 def wants(p, event, chan, facts):
-    only = facts.get("only")
-    if only is not None:  # a tone pair that someone gave its own destinations: those, whatever else they listen for
-        return p["on"] and p["id"] in only and on_time(p) and not (facts.get("said") and (p["short"] or not p.get("tone_words")))
+    if event == "tone":
+        return p["on"] and any(takes(p, chan, x) for x in facts.get("pages") or [{}]) and on_time(p) and (not facts.get("said") or wants_words(p))
     if not p["on"] or event not in p["events"] or (chan and p["chans"] is not None and chan not in p["chans"]):
         return False
-    if event == "tone":
-        if p.get("named_tones") and not facts.get("named"):
-            return False
-        if facts.get("said") and (p["short"] or not p.get("tone_words")):
-            return False  # the words that followed only go where someone asked for them
     return event == "emergency" or on_time(p)
 
 
@@ -302,7 +312,7 @@ def outbox_loop():
             if len(seen) > HOURLY and event != "emergency":
                 continue
             seen.append(now)
-            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "") and k not in ("named", "said", "only")}}
+            m = {"event": event, "title": title, "text": text, "facts": {k: v for k, v in facts.items() if v not in (None, "") and k not in ("said", "pages")}}
             if len(seen) > HOURLY and event != "emergency":
                 m = {"event": event, "title": "ConvWatch is pausing alerts here", "text": "Too many in one hour. Emergencies still come through. The rest are in the call log.", "facts": {}}
             elif p["short"] and event != "report":
@@ -376,6 +386,14 @@ def save_place(b):
         new.update({k: old[k] for k in ("refresh", "account", "renewed") if k in old})
     if not new["events"]:
         raise Bad("Choose at least one thing to be told about.")
+    listed = {t["key"] for t in tone_list()}
+    picked = [k for k in listed if str(k) in {str(x) for x in b["tones"]}] if isinstance(b.get("tones"), list) else None
+    if "tone" in new["events"]:
+        if picked == []:
+            raise Bad("Tick at least one tone pair, or untick Paging tones.")
+        new["tones"] = picked
+    else:
+        new["tones"] = old.get("tones") if old else None  # turned off, not forgotten
     with lock:
         if old:
             places[places.index(old)] = new
@@ -384,6 +402,11 @@ def save_place(b):
         else:
             places.append(new)
         save()
+        if picked is not None and "tone" in new["events"]:  # pairs with destinations of their own follow what was ticked here
+            for k, t in pairs.items():
+                if t.get("to") is not None and (new["id"] in t["to"]) != (int(k) in picked):
+                    t["to"] = [x for x in t["to"] if x != new["id"]] + ([new["id"]] if int(k) in picked else [])
+            save_pairs()
     access.pop(new["id"], None)
     return new["id"]
 
@@ -502,7 +525,7 @@ def keywords_in(text):
 
 
 # ---------------------------------------------------------------- tone-outs
-paged = {}  # channel id: (when the tones were heard, what they are called)
+paged = {}  # channel id: when tones were last heard, which pairs, and whether what was said after them went out
 
 
 def tone_key(tone):
@@ -537,12 +560,20 @@ def tone_of(key):
     return f"{a / 10:.1f}/{b / 10:.1f}" if a else f"{b / 10:.1f}"
 
 
+def nearest(a, b):
+    """The pair P25 voice most likely carried. Its voice coder moves tones a little, so a pair from the list goes first."""
+    both = lambda t: tuple(float(x) for x in (t + "/0").split("/")[:2])
+    known = [both(tone_of(k)) for k in set(names()["tones"]) | {int(k) for k in pairs}]
+    again = [both(r["tone"]) for r in q("SELECT DISTINCT tone FROM calls WHERE sig='tones' AND tone!=''")]
+    return pager.name((a, b), known, again, REEDS)
+
+
 def tone_list():
     """Every pair someone named or entered, and every pair heard, newest first."""
     out = {}
-    get = lambda k: out.setdefault(k, {"key": k, "tone": tone_of(k), "name": "", "to": None, "heard": 0, "last": None, "chan": None})
-    for r in q("SELECT tone,COUNT(*) AS n,MAX(start) AS last,chan FROM calls WHERE sig='tones' AND tone!='' GROUP BY tone"):
-        get(tone_key(r["tone"])).update(heard=r["n"], last=r["last"], chan=r["chan"])
+    get = lambda k: out.setdefault(k, {"key": k, "tone": tone_of(k), "name": "", "to": None, "heard": 0, "last": None, "chan": None, "rough": False})
+    for r in q("SELECT tone,COUNT(*) AS n,MAX(start) AS last,chan,MIN(proto='P25') AS rough FROM calls WHERE sig='tones' AND tone!='' GROUP BY tone"):
+        get(tone_key(r["tone"])).update(heard=r["n"], last=r["last"], chan=r["chan"], rough=bool(r["rough"]))
     for k, name in names()["tones"].items():
         get(int(k))["name"] = name
     for k, t in pairs.items():
@@ -567,7 +598,10 @@ def save_tone(b):
         to = [p["id"] for p in places if p["id"] in to] if isinstance(to, list) else []
     with lock:
         if was not in (None, "") and str(was) != str(key):
-            remove_tone(was)
+            remove_tone(was, key)
+            old, new = tone_of(int(was)), tone_of(key)  # P25 voice was a step off, so what it brought in is this pair
+            q("UPDATE calls SET tone=?, detail=REPLACE(detail,?,?) WHERE sig='tones' AND proto='P25' AND tone=?", new,
+              " then ".join(old.split("/")), " then ".join(new.split("/")), old)
         if name:
             q("INSERT OR REPLACE INTO names2 VALUES('tones',?,?)", key, name)
         else:
@@ -579,36 +613,75 @@ def save_tone(b):
     return key
 
 
-def remove_tone(key):
+def swap_pick(key, into=None):
+    """A pair was removed or got other frequencies: keep the picks of the destinations right."""
+    hit = [p for p in places if key in (p.get("tones") or [])]
+    for p in hit:
+        p["tones"] = [k for k in p["tones"] if k not in (key, into)] + ([into] if into else [])
+    if hit:
+        save()
+
+
+def remove_tone(key, into=None):
     key = number(key, 1, 10 ** 11, "Tone pair", int)
     with lock:
         q("DELETE FROM names2 WHERE type='tones' AND id=?", key)
         if pairs.pop(str(key), None) is not None:
             save_pairs()
+        swap_pick(key, into)
 
 
 def toned(chan, tone, at):
     key = tone_key(tone)
     name, only = names()["tones"].get(key), pairs.get(str(key), {}).get("to")
-    label = name or " then ".join(tone.split("/")) + " Hz"
+    label, page, p = name or " then ".join(tone.split("/")) + " Hz", {"key": key, "named": bool(name), "only": only}, paged.get(chan)
+    if p and not p["done"] and at - p["at"] <= STACKED:  # several stations paged in a row share what is said after the last one
+        p["at"] = at
+        if label not in p["pages"]:
+            p["pages"][label] = page
+    else:
+        paged[chan] = {"at": at, "pages": {label: page}, "done": False}
     if not once(("tone", chan, tone), 60):
         return
-    paged[chan] = (at, label, bool(name), only)
     where = next((c["name"] for c in settings["channels"] if c["id"] == chan), "")
     send("tone", f"Tone-out: {label}", ", ".join(x for x in (where, time.strftime("%b %-d %H:%M:%S", time.localtime(at))) if x), chan,
-         "Paging tones were heard", tone=tone, name=name, channel=where, named=bool(name), only=only)
+         "Paging tones were heard", tone=tone, name=name, channel=where, pages=[page])
 
 
-def after_tones(r, text):
-    """The first transcript after a page, for those who asked for what was said."""
-    at, label, named_, only = paged.get(r["chan"], (0, "", False, None))
-    if not at or r["to_radio"] or not at - 15 <= r["start"] <= at + 90 or time.time() > at + 1800:
-        return
-    first = q("""SELECT id FROM calls WHERE chan=? AND start BETWEEN ? AND ? AND NOT to_radio AND kind NOT IN ('signal','data','control')
-                 ORDER BY start,id LIMIT 1""", r["chan"], int(at) - 15, int(at) + 90)
-    if first and first[0]["id"] == r["id"]:
-        paged.pop(r["chan"], None)
-        send("tone", f"After the {label} tones", text, r["chan"], "Paging tones were heard", named=named_, said=True, only=only)
+STACKED = 12  # seconds from the end of one page to the end of the next
+NEXT = 5      # seconds in which the next transmission has to start to belong to the tones
+
+
+def after_tones(chan):
+    """The calls that may hold what was said after a page, best first: the page's own, where the voice went on after the
+    tones, then the next one, if it started soon enough. Start times are whole seconds."""
+    p = paged.get(chan)
+    if not p or p["done"] or time.time() > p["at"] + 1800:
+        return []
+    rows = q("""SELECT c.id,c.start,c.end,c.wav,t.call_id AS queued,t.text FROM calls c LEFT JOIN texts t ON t.call_id=c.id WHERE c.chan=? AND c.start BETWEEN ? AND ?
+                AND NOT c.to_radio AND c.kind NOT IN ('signal','data','control') ORDER BY c.start,c.id""", chan, int(p["at"]) - 30, int(p["at"]) + NEXT)
+    own, later = [r for r in rows if r["start"] < p["at"] - 2], [r for r in rows if r["start"] >= p["at"] - 2]
+    return [r for r in own[-1:] if (r["end"] or 0) >= p["at"] + 1] + later[:1]
+
+
+def needs_text(r):
+    """Whether a call has to be written down for a destination that wants the words after a page, also where transcripts are off."""
+    if not any(x["id"] == r["id"] for x in after_tones(r["chan"])):
+        return False
+    pages = list(paged[r["chan"]]["pages"].values())
+    return any(wants_words(d) and any(takes(d, r["chan"], x) for x in pages) for d in places)
+
+
+def tell_words(chan):
+    """The second alert of a page: the words of the transmission that followed the tones."""
+    for r in after_tones(chan):
+        if r["queued"] and r["text"] is None:
+            return  # still being written
+        if r["text"]:
+            p = paged[chan]
+            p["done"] = True
+            send("tone", f"After the {' and '.join(p['pages'])} tones", r["text"], chan, "Paging tones were heard", said=True, pages=list(p["pages"].values()))
+            return
 
 
 def check_call(uid):
@@ -629,8 +702,8 @@ def check_call(uid):
     if want["unknown"] and r["src"] and r["src"] not in names()["mdc" if analog else "radio"]:
         flags.add("unknown")
     text = next((x["text"] for x in q("SELECT text FROM texts WHERE call_id=?", r["id"])), None)
-    if text:
-        after_tones(r, text)
+    if text is not None:
+        tell_words(r["chan"])
     said = keywords_in(text)
     if said:
         flags.add("keyword")

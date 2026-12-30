@@ -115,6 +115,15 @@ def clean_tone(text):
     raise Bad("Enter a PL tone such as 100.0, or a DPL code such as DPL 754.")
 
 
+MODES = ("p25", "dmr", "both", "p25a", "dmra", "analog")
+MIXED = {"p25a": "p25", "dmra": "dmr"}  # digital and analog on one frequency: the digital half of each
+
+
+def hears(c, kind):
+    """Whether a channel listens for this kind of traffic: p25, dmr or analog."""
+    return kind in {"both": ("p25", "dmr"), "p25a": ("p25", "analog"), "dmra": ("dmr", "analog")}.get(c["mode"], (c["mode"],))
+
+
 def clean_channel(c):
     s = {**CHANNEL, **{k: v for k, v in c.items() if k in CHANNEL}}
     s["name"] = str(s["name"]).strip()[:60]
@@ -128,7 +137,7 @@ def clean_channel(c):
         s["nac"] = ""
     if s["nac"] and not (re.fullmatch(r"[0-9A-F]{1,3}", s["nac"]) and 0 < int(s["nac"], 16) < 0xFFF):
         raise Bad("NAC must be hex, 001 to FFE. Leave it blank to accept any.")
-    if s["mode"] not in ("p25", "dmr", "both", "analog"):
+    if s["mode"] not in MODES:
         raise Bad("Unknown channel type.")
     s["color_code"] = str(s["color_code"]).strip()
     if s["color_code"]:

@@ -10,7 +10,7 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - Recordings with playback and download, live listening, search, and CSV export
 - Logs emergency button presses that carry no voice, plus status messages, pages and radio checks
 - Signaling log for the curious: P25 affiliations, registrations, status, data packets and raw hex
-- MDC-1200 IDs, statuses and emergencies, and Quick Call II tones, on analog channels
+- MDC-1200 IDs, statuses and emergencies, on analog channels, and Quick Call II tones on analog and P25
 - Maps transmissions from radios that send GPS
 - Optional transcripts made on your own computer, searchable, that light up word by word during playback
 - Completely optional recaps by Claude. Does nothing until you set it up with your own API key, and has a spending limit
@@ -192,13 +192,16 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   and locations show when the radios send them in a form the decoder reads. Motorola does not publish its alert format, so
   this follows what other open source DMR projects agree on. Remote monitor, radio disable and radio enable were matched
   to real radio traffic.
-- **P25 and DMR:** listens for both on the same frequency.
 - **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
+- **P25 and analog**, **DMR and analog:** for a frequency that carries both. Each call is logged and recorded as what it was. Two decoders
+  share the signal, and the analog one gets silence while the other hears digital, so digital calls are not recorded a second time as noise.
+  Analog sound runs about 0.6 seconds behind because of that. It uses more of the processor than a plain channel. "Correct frequency drift
+  automatically" does not work on a receiver with such a channel, so set its correction by hand. A digital signal too weak to
+  decode can still open the analog squelch. This was checked with replayed signals, not yet on the air.
+- **P25 and DMR:** listens for both on the same frequency.
 
 The MDC-1200 decoder has only been checked against test signals I generated, not yet against real radios.
-
-One channel cannot be analog and digital at the same time. Add it twice if you need both.
 
 ## Encryption keys
 
@@ -382,9 +385,18 @@ Each destination gets only what you pick: emergencies, the watchdog, unknown rad
 remotely, paging tones, a silent channel, a channel that stops working, recaps, or the weekly summary. Each can have its own days
 and hours. Outside them messages are dropped, except emergencies.
 
-**Tone-outs** work on analog channels. Under Settings, Paging tones, add or name each Quick Call II pair to get "Station 2" instead of
-the frequencies. Pairs that were heard are listed there too. A pair can alert everyone who has paging tones ticked, only the
-destinations you pick, or nobody. The words said after the tones can follow once they are transcribed. **The silence alarm** is set per channel under Watch, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
+**Tone-outs** work on analog channels and in P25 voice. Under Settings, Paging tones, add or name each Quick Call II pair to get "Station 2" instead of
+the frequencies. Pairs that were heard are listed there too. Each destination gets
+all tones, all named ones, or only the ones you pick, and a pair can also have destinations of its own. The alert goes out at once. If you
+tick it, a second alert follows with the words of the next transmission, when that starts within 5 seconds of the tones or the voice goes on in the
+same one. That call is turned into text even where transcripts are off.
+
+P25 voice coding is made for speech and shifts tones by a few percent, while pager tones are only 3 percent apart. So a pair that was
+only heard over P25 can be listed a step off. Correct it from your pager list when you name it. From then on pages over P25 match it. Two
+pairs whose tones are next to each other can be mixed up over P25, and a pair whose own two tones are less than about 7 percent apart is not
+recognized there. In a test with simulated P25 pages, 23 of 24 were found. It has not been checked with real radios.
+
+**The silence alarm** is set per channel under Watch, in hours. It is how you notice a repeater, antenna or receiver that quietly stopped. Messages are text only and pass through that company's servers. They never carry audio or
 keys, and names and IDs can be left out. If the computer loses power or internet, no alert goes out. **Do not count on this for safety.**
 
 ## Home Assistant and MQTT (optional)

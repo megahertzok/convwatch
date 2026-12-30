@@ -25,7 +25,8 @@ running = []  # the speech engine, while it runs
 
 def wanted():
     need = lambda r: r.get("text") or r.get("recap") and recaps.conf["on"]
-    return any(need(c) or any(need(t) for t in c.get("tgs", {}).values()) for c in settings["watch"].values())
+    return any(need(c) or any(need(t) for t in c.get("tgs", {}).values()) for c in settings["watch"].values()) or \
+        any(alerts.wants_words(p) for p in list(alerts.places)) and bool(alerts.tone_list())  # not before there are tones to follow
 
 
 def add(call_id, asked=False):
@@ -39,8 +40,15 @@ def recorded(uid):
     """A recording was just tied to its call."""
     r = next(iter(q("SELECT id,chan,tgt,to_radio,ms FROM calls WHERE uid=?", uid)), None)
     tgt = r and (None if r["to_radio"] else r["tgt"])
-    if r and (alerts.rule(r["chan"], tgt)["text"] or recaps.wants(r["chan"], tgt)):  # a recap is made from transcripts
+    if r and (alerts.rule(r["chan"], tgt)["text"] or recaps.wants(r["chan"], tgt) or alerts.needs_text(r)):  # a recap is made from transcripts
         add(r["id"])
+
+
+def paged(chan):
+    """Tones were just heard. Their own call can be over by then, so look at what is already recorded."""
+    for r in alerts.after_tones(chan):
+        if r["wav"] and not r["queued"] and alerts.needs_text({**r, "chan": chan}):
+            add(r["id"])
 
 
 def info():

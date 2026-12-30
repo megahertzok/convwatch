@@ -215,7 +215,7 @@
       </section>
       <section data-cat="tones" data-title="Paging tones (QCII)" data-icon="pager" data-admin hidden>
         <div class="card"><div class="head"><h2>Paging tones</h2><button type="button" class="primary" id="addtone">Add a tone pair</button></div>
-          <p>Fire and EMS pagers open on two tones in a row, called Quick Call II or two-tone paging. ConvWatch listens for them on analog channels by itself. Name a pair here, and choose who gets a message when it is heard.</p>
+          <p>Fire and EMS pagers open on two tones in a row, called Quick Call II or two-tone paging. ConvWatch listens for them on analog and P25 channels by itself. Name a pair here, and choose who gets a message when it is heard.</p>
           <p id="tone-where" class="hint"></p></div>
         <div class="card"><h2>Named pairs</h2><div id="tone-list" class="items"></div><p id="tone-none" class="empty">No pairs yet. Add one from your pager list, or name one below once it has been heard.</p></div>
         <div class="card" id="tone-new"><h2>Heard, not named yet</h2><div id="tone-heard" class="items"></div></div>
@@ -374,20 +374,21 @@
   <dialog id="chan-dialog" class="big"><form autocomplete="off"><h2></h2>
     <div class="grid"><label>Name <input name="name" maxlength="60" placeholder="Fire Dispatch"></label>
     <label>Repeater output (MHz) <input name="frequency_mhz" inputmode="decimal" placeholder="453.1250" required></label>
-    <label>Type <select name="mode"><option value="p25">P25</option><option value="dmr">DMR</option><option value="both">P25 and DMR</option><option value="analog">Analog FM</option></select></label>
+    <label>Type <select name="mode"><option value="p25">P25</option><option value="dmr">DMR</option><option value="analog">Analog FM</option><option value="p25a">P25 and analog</option><option value="dmra">DMR and analog</option><option value="both">P25 and DMR</option></select></label>
     <label>Receiver <select name="receiver"></select></label></div>
-    <div class="grid" data-mode="p25 both"><label class="check"><input name="nac_any" type="checkbox"> Decode any NAC (F7E)</label>
+    <div class="grid" data-mode="p25 both p25a"><label class="check"><input name="nac_any" type="checkbox"> Decode any NAC (F7E)</label>
     <label id="nac-one">Only this NAC, hex <input name="nac" maxlength="5" placeholder="293"></label>
     <label>Modulation <select name="modulation"><option value="c4fm">C4FM (normal repeater)</option><option value="cqpsk">CQPSK / LSM (simulcast)</option><option value="auto">Automatic</option></select></label></div>
-    <div class="grid" data-mode="dmr both"><label>Color code (blank is any) <input name="color_code" inputmode="numeric" maxlength="2" placeholder="Any"></label>
+    <div class="grid" data-mode="dmr both dmra"><label>Color code (blank is any) <input name="color_code" inputmode="numeric" maxlength="2" placeholder="Any"></label>
     <label>Timeslots <select name="slot"><option value="both">Both slots</option><option value="1">Slot 1 only</option><option value="2">Slot 2 only</option></select></label>
     <label>Basic privacy key, 1 to 255 (blank is none) <input name="bp_key" inputmode="numeric" maxlength="3" autocomplete="off"></label>
     <p class="hint">Basic privacy sends no key ID, so the wrong number plays as garble. Enhanced privacy (RC4), DES and AES-256 use the keys under Encryption keys.</p></div>
-    <div class="grid" data-mode="analog"><label>Tone squelch <select name="tone_kind"><option value="">Any, hear everything</option><option value="pl">PL (CTCSS)</option><option value="dpl">DPL (DCS)</option></select></label>
+    <p class="hint" data-mode="p25a dmra">One channel that carries both. Each call is logged as what it was, and digital signals are kept out of the analog sound and recordings.</p>
+    <div class="grid" data-mode="analog p25a dmra"><label>Tone squelch <select name="tone_kind"><option value="">Any, hear everything</option><option value="pl">PL (CTCSS)</option><option value="dpl">DPL (DCS)</option></select></label>
     <label data-tone="pl">PL tone <select name="tone_pl"></select></label>
     <label data-tone="dpl">DPL code <select name="tone_dpl"></select></label>
     <label class="check" data-tone="dpl"><input name="tone_inv" type="checkbox"> Inverted code</label>
-    <p class="hint" data-tone="pl dpl">Only traffic with this tone is heard and recorded. Not sure of it? Choose Any, let someone key up, and the call log shows the tone it heard.<span data-tone="dpl"> Leave Inverted off unless your radio is programmed that way.</span></p>
+    <p class="hint" data-tone="pl dpl">Only analog traffic with this tone is heard and recorded. Not sure of it? Choose Any, let someone key up, and the call log shows the tone it heard.<span data-tone="dpl"> Leave Inverted off unless your radio is programmed that way.</span></p>
     <label>Channel width <select name="analog_width"><option value="wide">Wide, 25 kHz</option><option value="narrow">Narrow, 12.5 kHz</option></select></label>
     <label>Squelch <select name="squelch"><option value="auto">Signal level</option><option value="noise">Noise, like a radio</option></select></label>
     <label>Squelch margin, dB (0 is default) <input name="squelch_margin" type="number" min="0" max="30"></label>
@@ -403,8 +404,10 @@
     <fieldset><legend>Tell me about</legend><div class="checks events"></div></fieldset>
     <fieldset class="scope"><legend>Channels</legend><label class="check"><input name="allchans" type="checkbox"> Every channel</label><div class="checks achans"></div></fieldset>
     <label class="check"><input name="short" type="checkbox"> Leave out names, IDs and talkgroups</label>
-    <fieldset class="tonesopt"><legend>Tone-outs</legend><label class="check"><input name="named_tones" type="checkbox"> Only tone pairs I have named</label><label class="check"><input name="tone_words" type="checkbox"> Also send what was said right after the tones</label>
-      <p class="hint">Heard on analog channels. Pairs are listed and named under Settings, Paging tones, where one can also get its own destinations. What was said needs transcripts turned on for the channel, and it leaves this computer in the message.</p></fieldset>
+    <fieldset class="tonesopt"><legend>Which paging tones</legend><div class="checks which"><label class="check"><input type="radio" name="which" value="all"> <span>All tones</span></label><label class="check"><input type="radio" name="which" value="named"> <span>All tones that have a name</span></label><label class="check"><input type="radio" name="which" value="picked"> <span>Only the ones I pick</span></label></div>
+      <div class="checks tonepicks"></div><p class="hint tonenote"></p>
+      <label class="check"><input name="tone_words" type="checkbox"> Send a second alert with the words of the next transmission</label>
+      <p class="hint">The tone alert goes out at once. If someone talks within 5 seconds of the tones, what they said follows as its own alert, to the same destinations. That one call is turned into text here even if transcripts are off, and the words leave this computer in the message.</p></fieldset>
     <fieldset><legend>When</legend><div class="checks days"></div><div class="grid"><label>From <select name="from" class="hours"></select></label><label>Until <select name="to" class="hours"></select></label></div>
       <p class="hint">Outside these times messages are dropped, not saved for later. Emergencies always come through. The clock is this computer's.</p></fieldset>
     <label class="check"><input name="on" type="checkbox"> Turned on</label>
@@ -413,7 +416,8 @@
     <label>Name <input name="name" maxlength="60" placeholder="Station 1"></label>
     <div class="pair"><label>First tone (Hz) <input name="a" inputmode="decimal" placeholder="349.0" required></label><label>Second tone (Hz) <input name="b" inputmode="decimal" placeholder="433.7"></label></div>
     <p class="hint">Both are in your pager list or codeplug. Leave the second one blank for a single long tone.</p>
-    <fieldset><legend>When it is heard, tell</legend><div class="checks"><label class="check"><input type="radio" name="who" value="usual"> <span>Every destination that has Paging tones ticked</span></label><label class="check"><input type="radio" name="who" value="only"> <span>Only the ones I pick</span></label><label class="check"><input type="radio" name="who" value="none"> <span>Nobody. It still shows in the call list</span></label></div></fieldset>
+    <p class="hint" id="tone-rough">Heard over P25, where voice coding shifts tones a little, so these can be a step off. Correct them from your pager list, and the next page over P25 is matched to this pair.</p>
+    <fieldset><legend>When it is heard, tell</legend><div class="checks"><label class="check"><input type="radio" name="who" value="usual"> <span>Every destination that listens for it</span></label><label class="check"><input type="radio" name="who" value="only"> <span>Only the ones I pick</span></label><label class="check"><input type="radio" name="who" value="none"> <span>Nobody. It still shows in the call list</span></label></div></fieldset>
     <fieldset class="picks_"><legend>Destinations</legend><div class="checks dests"></div></fieldset>
     <p class="hint" id="tone-usual"></p>
     <p class="err" role="alert"></p><div class="row"><button class="primary">Save</button><button type="button" class="cancel">Cancel</button><button type="button" class="remove">Remove</button></div></form></dialog>

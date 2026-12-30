@@ -2,6 +2,14 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.15 (2026-12-30)
+
+- New: channel types "P25 and analog" and "DMR and analog", for a frequency that carries both. Each call is logged as what it was. Checked with replayed signals, not yet on the air.
+- New: Quick Call II tones are also heard in P25 voice, and listed under Paging tones to be named. P25 shifts tones a little, so a new pair can be a step off. Correct its frequencies when you name it, and later pages match it.
+- New: choose which paging tones each alert destination gets: all, all named ones, or only the ones you pick.
+- New: a second alert with the words of the next transmission, when it starts within 5 seconds of the tones. It works even where transcripts are off. Destinations you already have keep their setting, so tick it there if you want it.
+- Changed: when several stations are paged in a row, the words that follow go to all of them.
+
 ## 1.14 (2026-12-29)
 
 - New: Settings, Paging tones lists Quick Call II pairs. Name each one, add pairs before they are heard, and choose which destinations get a message for each.

@@ -847,7 +847,7 @@ class Handler(BaseHTTPRequestHandler):
         """Per DMR channel: whether control blocks reach this computer at all, so an empty log can be told from a deaf one."""
         out = []
         for c in settings["channels"]:
-            if c["mode"] not in ("dmr", "both") or self.role["channels"] is not None and c["id"] not in self.role["channels"]:
+            if not core.hears(c, "dmr") or self.role["channels"] is not None and c["id"] not in self.role["channels"]:
                 continue
             r = q("""SELECT COALESCE(SUM(times),0) AS n, MAX(last) AS last, COALESCE(SUM(CASE WHEN sig IN ('trunked','preamble','wake') THEN times END),0) AS routine
                 FROM frames WHERE chan=? AND kind='CSBK'""", c["id"])[0]
@@ -899,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(task_history())
 
     def tones(self, _):
-        self.reply({"pairs": alerts.tone_list(), "analog": [c["name"] for c in settings["channels"] if c["mode"] == "analog" and c["enabled"]]})
+        self.reply({"pairs": alerts.tone_list(), "on": [c["name"] for c in settings["channels"] if c["enabled"] and (core.hears(c, "analog") or core.hears(c, "p25"))]})
 
     def hardware(self, _):
         self.reply(hardware.passive())

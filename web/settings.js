@@ -39,7 +39,7 @@ const item = (title, sub, look, ...buttons) => el('div', {className: 'item ' + l
 const button = (text, fn) => { const b = el('button', {type: 'button', textContent: text}); b.onclick = guard(async () => fn()); return b; };
 
 // ---- channels
-const MODES = {p25: 'P25', dmr: 'DMR', both: 'P25 and DMR', analog: 'Analog FM'};
+const MODES = {p25: 'P25', dmr: 'DMR', both: 'P25 and DMR', p25a: 'P25 and analog', dmra: 'DMR and analog', analog: 'Analog FM'}, HEARS = {both: ['p25', 'dmr'], p25a: ['p25', 'analog'], dmra: ['dmr', 'analog']}, hears = (c, kind) => (HEARS[c.mode] || [c.mode]).includes(kind);
 const recvName = r => r.source === 'mmdvm' ? 'MMDVM on ' + r.modem_port : 'RTL-SDR ' + (r.device.length > 2 ? 'serial ' : 'number ') + r.device;
 function settingsState() { if (me.admin && showing() === 'channels') drawChannelList(); }
 function drawChannelList() {
@@ -80,7 +80,7 @@ function editChannel(c) {
   const dpl = v.tone.match(/^D(\d{3})([NI])$/), pick = (sel, list, text) => f.elements[sel].replaceChildren(...list.map(t => el('option', {value: t, textContent: text(t)})));
   pick('tone_pl', last.tones.pl, t => t + ' Hz'); pick('tone_dpl', last.tones.dpl, t => t);
   fill(f, {...v, nac_any: !v.nac, tone_kind: dpl ? 'dpl' : v.tone ? 'pl' : '', tone_pl: v.tone && !dpl ? v.tone : '100.0', tone_dpl: dpl ? dpl[1] : '023', tone_inv: dpl?.[2] === 'I'});
-  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if ((o.mode === 'p25' || o.mode === 'both') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, paused: c?.paused || 0, id: c?.id || 0}; };
+  const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if (hears(o, 'p25') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, paused: c?.paused || 0, id: c?.id || 0}; };
   const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; f.querySelectorAll('[data-tone]').forEach(e => e.hidden = !e.dataset.tone.split(' ').includes(f.elements.tone_kind.value)); };
   async function preview() {
     const box = f.querySelector('.planpreview'), kept = box.querySelector('[type=checkbox]')?.checked;
