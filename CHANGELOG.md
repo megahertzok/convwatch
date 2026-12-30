@@ -2,6 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.16.1 (2026-12-30)
+
+- Fixed: with a "P25 and analog" or "DMR and analog" channel, adding another channel after it could stop the receiver with "Address already in use". This came with 1.15. Settings and recordings are not affected.
+- Fixed: the Channels page showed its Help link twice.
+
 ## 1.16 (2026-12-30)
 
 - New: channel type "AM, aircraft" for air traffic control and other AM voice. Short names such as 120.02 and 8.33 kHz channel names such as 118.010 become the real frequency. Checked with a short recording of real AM radio and simulated aircraft, not yet with an antenna.

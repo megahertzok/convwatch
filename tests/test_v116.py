@@ -53,6 +53,44 @@ class Aircraft(unittest.TestCase):
 
 
 
+class Ports(unittest.TestCase):
+    """Two programs on one port stop a receiver, so every channel needs its own, whatever was running before."""
+
+    def check(self, *chans):
+        core.settings["channels"] = [{**core.clean_channel({"frequency_mhz": f, "mode": m, "receiver": r}), "id": i} for i, f, m, r in chans]
+        radio.apply()
+        ports = [p for c in radio.running.values() for x in (c, c.side) if x for p in {x.iq_port, x.tuner_port, x.api_port, x.audio_port, x.audio_port + 2}]
+        self.assertEqual(len(radio.running), len(chans))
+        self.assertEqual(len(ports), len(set(ports)), sorted(ports))
+
+    def test_no_two_channels_share_a_port(self):
+        old = {k: core.settings[k] for k in ("channels", "receivers")}
+        quiet = lambda *a: None
+        saved = [(c, n, c.__dict__[n]) for c, names in ((radio.Channel, ("begin", "finish")), (radio.Mixed, ("begin",)), (radio.Tuner, ("begin",))) for n in names]
+
+        def finish():
+            for c, n, v in saved:
+                setattr(c, n, v)
+            core.settings.update(old)
+            for d in (radio.running, radio.scanners, radio.marks, radio.tuners, radio.status):
+                d.clear()
+        self.addCleanup(finish)
+        for c, n, _ in saved:
+            setattr(c, n, quiet)
+        close = lambda m: [s.close() for s in m.splitter.doors]
+        radio.Mixed.finish, before = close, radio.Mixed.finish
+        self.addCleanup(setattr, radio.Mixed, "finish", before)
+        radio.Tuner.finish, real = lambda t: None, radio.Tuner.finish
+        self.addCleanup(setattr, radio.Tuner, "finish", real)
+        core.settings["receivers"] = [{**core.RECEIVER, "id": 1}, {**core.RECEIVER, "id": 2, "device": "1"}]
+        mixed = (1, 453.1, "p25a", 1)
+        self.check(mixed)
+        self.check(mixed, (2, 119.1, "am", 2), (3, 119.5, "am", 2))  # a second dongle, while the first keeps running
+        self.check(mixed, (2, 453.3, "am", 1), (4, 453.5, "dmra", 1), (5, 453.7, "p25", 1))
+        self.check((2, 453.3, "am", 1), (4, 453.5, "dmra", 1), mixed)
+        self.check()
+
+
 def send(text, wpm=20, hz=800, noise=100, level=6000):
     """Morse code at 8 kHz, with half a second of near silence around it."""
     signs, dot, keys = {v: k for k, v in morse.CODE.items()}, 1.2 / wpm, [(0, .5)]

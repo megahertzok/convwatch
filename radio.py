@@ -165,6 +165,7 @@ class Channel:
 
     def __init__(self, c, r, slot, tuned, free=None):
         self.c, self.r, self.id, self.slot, self.tuned = c, r, c["id"], slot, tuned
+        self.slots = {slot}  # every number whose ports are taken
         self.mode = MIXED.get(c["mode"], c["mode"])
         self.freq = round(c["frequency_mhz"] * 1e6)
         self.api_port, self.audio_port, self.iq_port = API_PORT + slot, AUDIO_PORT + 4 * slot, TUNER_PORT + slot
@@ -800,6 +801,7 @@ class Mixed(Channel):
         super().__init__(c, r, slot, tuned)
         self.own = {}
         self.side, twin = Side(self, next(free)), next(free)
+        self.slots = {slot, self.side.slot, twin}
         self.tuner_port = TUNER_PORT + twin  # the tuner's own port; the two decoders connect to the splitter
         self.splitter = Splitter(self.tuner_port, [self.iq_port, self.side.iq_port], self.digital)
 
@@ -1001,7 +1003,7 @@ def apply(restart_all=False):
         fresh = []
         for c in chans:
             if c["id"] not in running:
-                used = {y.slot for x in running.values() for y in (x, x.side) if y}
+                used = {n for x in running.values() for n in x.slots}
                 free = (n for n in range(99) if n not in used)
                 r = receivers[c["receiver"]]
                 running[c["id"]] = (Mixed if c["mode"] in MIXED else Channel)(c, r, next(free), r["id"] in share, free)
