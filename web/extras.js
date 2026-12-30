@@ -168,11 +168,24 @@ function noiseNow(n) {
 }
 setInterval(guard(async () => { if (!document.hidden && !$('#app').hidden && page === 'settings' && showing() === 'noise' && me.admin) noiseNow(last.noise = await api('noise')); }), 4000);
 const wordsOn = () => last.alerts.some(p => p.on && p.tone_words && !p.short); // the words after a tone-out need the speech model too
-const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)) || wordsOn();
+const textPicked = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)), textOn = () => textPicked() || wordsOn();
 const drawTextForm = board('#f-texts', {fns: () => last.claude.on ? ['text', 'recap'] : ['text'], done: 'Transcript settings saved',
   extra: {fill: f => fill(f, S), read},
   live: (f, any) => { const on = any('text') || any('recap') || wordsOn(); f.querySelectorAll('.later').forEach(e => e.hidden = !on); $('#text-off').hidden = on || !S.channels.length; }});
-const drawTexts = async () => { for (const e of ['#tq-settings', '#helper']) $(e).hidden = !textOn(); await drawTextForm(); };
+const drawTexts = async () => { for (const e of ['#tq-settings', '#helper']) $(e).hidden = !textOn(); $('#earlier').hidden = !textPicked(); if (textPicked()) countBack().catch(() => {}); await drawTextForm(); };
+
+// ---- recordings from before transcripts were on
+const backHours = () => Math.round(+$('#back-n').value * +$('#back-unit').value);
+async function countBack() {
+  const p = $('#back-now'), nums = $('#back-stats'), go = $('#earlier button'), h = backHours(), ask = countBack.last = {}; go.disabled = true;
+  if (!(h >= 1 && $('#back-n').checkValidity())) { nums.hidden = true; return p.textContent = 'Enter a whole number, 1 or more.'; }
+  const r = await api('transcribe/earlier?hours=' + h); if (ask !== countBack.last) return;
+  go.disabled = !r.calls; nums.hidden = !r.calls; countBack.open = r.calls && r.work == null && !r.slow;
+  nums.replaceChildren(...[[r.calls, r.calls === 1 ? 'recording without a transcript' : 'recordings without a transcript'], [span_(r.audio), 'of audio'], [r.work != null ? '~' + span_(Math.max(1, r.work)) : r.slow ? 'Not soon' : '?', 'to write them']].map(([v, t]) => el('div', {className: 'stat'}, el('b', {textContent: v}), el('span', {textContent: t}))));
+  p.textContent = r.calls ? r.slow ? 'New calls already keep this computer busy, so it would not get to these. Choose a faster model first.' : r.work == null ? 'The time shows as soon as ConvWatch knows how fast transcripts are written here.' : 'An estimate, from how fast transcripts are written here and how busy the last hour was.' : 'Every recording from that time has a transcript or is waiting for one.';
+}
+$('#earlier').oninput = () => { $('#earlier button').disabled = true; clearTimeout(countBack.t); countBack.t = setTimeout(guard(countBack), 300); };
+$('#earlier').onsubmit = guard(async e => { e.preventDefault(); const r = await api('transcribe/earlier', {hours: backHours()}); toast(`${r.calls} recording${r.calls === 1 ? '' : 's'} added to the queue`); await countBack(); await loadQueue(); });
 
 // ---- paging tones: every pair that was named, entered or heard, and who hears about it
 const hz = t => t.split('/').join(' then ') + ' Hz', listens = (p, t) => p.events.includes('tone') && (p.tones ? p.tones.includes(t?.key) : !!t?.name || !p.named_tones), usualFor = t => last.alerts.filter(p => p.on && listens(p, t));
@@ -211,7 +224,7 @@ function queueHead(s) {
   if (s.step === 'download') return ['busy', s.what === 'engine' ? 'Downloading the speech engine' : `Downloading the speech model, ${Math.floor(s.count[0] / s.count[1] * 100)}%`];
   if (!s.wanted && !wait) return ['off', 'Transcripts are off'];
   if (s.step === 'helper' && s.helper && !s.helper.online && wait) return ['bad', `The other computer is offline, ${wait} waiting`];
-  return wait ? ['busy', `${wait} waiting, ${span_(late)} behind`] : ['ok', 'Up to date'];
+  return wait ? ['busy', `${wait} waiting` + (late ? `, ${span_(late)} behind` : '')] : ['ok', 'Up to date'];
 }
 const writer = s => s.step === 'helper' && s.helper && s.helper.name || 'This computer';
 function drawQueue(box, s, full) {
@@ -224,8 +237,9 @@ function drawQueue(box, s, full) {
   }
   if (s.wanted || s.waiting || s.day) {
     out.push(el('div', {className: 'stats'}, stat(s.waiting, 'waiting' + (s.audio ? `, ${span_(s.audio)} of audio` : '')), stat(s.oldest ? span_(Date.now() / 1000 - s.oldest) : 'None', 'behind, oldest waiting'), stat(!s.waiting ? 'Now' : s.left != null ? '~' + span_(s.left) : s.load ? 'Not soon' : '?', 'until caught up'), stat(s.hour, 'written in the last hour'), stat(s.day, 'in the last 24 hours')));
+    if (s.earlier) out.push(el('p', {className: 'hint', textContent: `${s.earlier === s.waiting ? 'These are' : s.earlier + ' of these are'} earlier recordings you asked for. New calls go first.`}));
     if (s.speed) out.push(el('p', {className: 'hint', textContent: s.speed <= 1 ? `${writer(s)} writes ${(1 / s.speed).toFixed(1)} times as fast as people talk.` : `${writer(s)} needs ${s.speed.toFixed(1)} seconds for each second of audio.`}));
-    if (s.load >= .95) out.push(el('p', {className: 'err', textContent: 'Calls come in faster than this computer can write them. Choose a faster model, or turn on transcripts for fewer talkgroups. Whatever waits longer than two days is dropped.'}));
+    if (s.load >= .95) out.push(el('p', {className: 'err', textContent: 'Calls come in faster than this computer can write them. Choose a faster model, or turn on transcripts for fewer talkgroups. New calls that wait longer than two days are dropped.'}));
   }
   const who = c => (c.src ? label(srcType(c), c.src) : 'No ID') + (c.tgt ? ', ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : ''), line = (c, t, cls) => { const b = el('button', {type: 'button', className: 'tqrow ' + (cls || '')}, el('time', {textContent: when(c.start)}), el('b', {textContent: who(c)}), el('span', {textContent: secs(c.ms)}), el('small', {textContent: t})); b.title = 'Play'; b.onclick = guard(() => play(c)); return b; };
   const list = (t, rows) => rows.length ? [el('div', {className: 'tqlist'}, el('h3', {textContent: t}), ...rows)] : [];
@@ -245,6 +259,7 @@ async function loadQueue() {
   const s = await api('transcripts');
   if (s.helper && me.admin) drawHelper(s.helper);
   if (set && textOn()) drawQueue($('#tq-settings'), s, true);
+  if (set && countBack.open && !$('#earlier').hidden) countBack().catch(() => {}); // its speed may be known by now
   if (pb) { const d = $('#tq-play'), [tone, head] = queueHead(s); d.hidden = !s.wanted && !s.waiting && s.step !== 'download'; d.firstElementChild.replaceChildren(el('span', {className: 'tqhead ' + tone}, el('i'), 'Transcripts: ' + head[0].toLowerCase() + head.slice(1))); if (d.open) drawQueue(d.lastElementChild, s); }
 }
 loadQueue.soon = () => { loadQueue.t ||= setTimeout(() => { loadQueue.t = 0; loadQueue().catch(() => {}); }, 400); };

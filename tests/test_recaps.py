@@ -34,7 +34,7 @@ class Recaps(unittest.TestCase):
         core.settings["watch"] = {"1": {"recap": True, "tgs": {"200": {"recap": False}}}, "2": {"tgs": {"300": {"recap": True}}}}
         for i, (chan, tgt, enc) in enumerate(((1, 100, 0), (1, 200, 0), (2, 300, 0), (2, 301, 0), (1, 100, 1)), 1):
             core.q("INSERT INTO calls(id,uid,start,end,chan,tgt,kind,enc,ms,wav) VALUES(?,?,?,?,?,?,'group',?,1000,'x')", i, f"r{i}", 1000 + i, 1001 + i, chan, tgt, enc)
-            core.q("INSERT INTO texts VALUES(?,?,?,'[]')", i, 1, f"words{i}")
+            core.q("INSERT INTO texts(call_id,at,text,words) VALUES(?,?,?,'[]')", i, 1, f"words{i}")
         self.assertEqual([r["id"] for r in recaps.transcript([1, 2, 3, 4, 5])[1]], [1, 3])
         recaps.conf["encrypted"] = True
         self.assertEqual([r["id"] for r in recaps.transcript([1, 2, 3, 4, 5])[1]], [1, 3, 5])

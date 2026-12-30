@@ -37,7 +37,7 @@ def reset():
 def call(uid, start, text=None, ms=3000, src=4001, errs=None, chan=1, tgt=100):
     core.q("INSERT INTO calls(uid,start,end,chan,src,tgt,kind,wav,ms,errs) VALUES(?,?,?,?,?,?,'group','n.wav',?,?)", uid, int(start), int(start) + 3, chan, src, tgt, ms, errs)
     if text:
-        core.q("INSERT INTO texts VALUES((SELECT id FROM calls WHERE uid=?),?,?,'[]')", uid, int(start), text)
+        core.q("INSERT INTO texts(call_id,at,text,words) VALUES((SELECT id FROM calls WHERE uid=?),?,?,'[]')", uid, int(start), text)
 
 
 class Tones(unittest.TestCase):

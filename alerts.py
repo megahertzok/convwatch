@@ -713,9 +713,11 @@ def check_call(uid):
     q("UPDATE calls SET flags=? WHERE id=?", ",".join(sorted(flags)), r["id"])
     who = describe(r)
     for f in flags - had:
+        if r["start"] < time.time() - 3600:
+            continue  # an old call that was only now transcribed is not news, and must not hold back one that is
         if f == "keyword":  # the word goes out, the rest of what was said does not
             new = [w for w in said if once(("keyword", r["chan"], w), 120)]
-            if new and r["start"] > time.time() - 3600:  # an old call that was only now transcribed is not news
+            if new:
                 send("keyword", f"{who['radio']} said {', '.join(new)}", who["line"], r["chan"], "A keyword was said", keywords=new, **who["facts"])
         elif f == "unknown":
             if once(("unknown", r["chan"], r["src"]), 12 * 3600):

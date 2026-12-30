@@ -2,6 +2,7 @@
 
 The speech engine (whisper.cpp) and its model are downloaded once, when someone first turns this on, and checked against
 speech.json. Calls wait in the "texts" table and are done newest first, at low priority, so radio decoding always wins.
+Earlier recordings someone asked for ("back") wait until there is nothing newer to do.
 """
 import array, base64, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
 
@@ -13,6 +14,7 @@ LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "speech.json")
 MODELS = {"tiny": "tiny.en", "base": "base.en", "small": "small.en"}
 GIVE_UP = 2 * 86400  # a computer that cannot keep up drops what is older than this
 state = {"step": "off", "count": None, "error": "", "speed": None, "rate": None, "what": ""}
+writer = None  # whose speed that is: (a helper, model)
 pace = [0.0, 0.0]  # seconds spent and seconds of audio, the older the less they count
 recent = collections.deque(maxlen=6)  # what was finished since the program started
 current = {}
@@ -32,7 +34,7 @@ def wanted():
 def add(call_id, asked=False):
     q("INSERT OR IGNORE INTO texts(call_id,at) VALUES(?,?)", call_id, int(time.time()))
     if asked:
-        q("UPDATE texts SET text=NULL,at=? WHERE call_id=?", int(time.time()), call_id)
+        q("UPDATE texts SET text=NULL,back=0,at=? WHERE call_id=?", int(time.time()), call_id)
     wake.set()
 
 
@@ -41,8 +43,72 @@ def recorded(uid):
     keyed.set()
     r = next(iter(q("SELECT id,chan,tgt,to_radio,ms FROM calls WHERE uid=?", uid)), None)
     tgt = r and (None if r["to_radio"] else r["tgt"])
-    if r and (alerts.rule(r["chan"], tgt)["text"] or recaps.wants(r["chan"], tgt) or alerts.needs_text(r)):  # a recap is made from transcripts
+    if r and (follows_rule(r["chan"], tgt) or alerts.needs_text(r)):
         add(r["id"])
+
+
+def busy():
+    """The share of its time that new calls take, from the last hour. None while its speed is not known."""
+    came = q("SELECT COALESCE(SUM(c.ms),0) AS ms FROM texts t JOIN calls c ON c.id=t.call_id WHERE c.start>=? AND NOT t.back", int(time.time()) - 3600)[0]["ms"] / 1000
+    return came * state["speed"] / 3600 if state["speed"] else None
+
+
+def timed(took, seconds):
+    """Remember how fast the writer is. Another computer or another model starts from nothing."""
+    global writer
+    now = (state["step"] == "helper", settings["speech_model"])
+    if now != writer:
+        writer, pace[:] = now, [0.0, 0.0]
+    pace[:] = pace[0] * .95 + took, pace[1] * .95 + seconds
+    state["speed"] = round(pace[0] / pace[1], 2)
+
+
+def time_it(program, model):
+    """Time one recording that is already here, so the page can say how long earlier recordings will take before anyone asks for them."""
+    if state["speed"] and writer == (False, settings["speech_model"]):
+        return
+    state["speed"] = None
+    for r in q("SELECT id,wav,ms,chan,src,tgt,to_radio FROM calls WHERE wav IS NOT NULL AND ms BETWEEN 4000 AND 15000 ORDER BY id DESC LIMIT 8"):
+        path = rec_path(r["wav"])
+        pcm = without_tones(plain_audio(path)) if path else b""
+        if has_voice(pcm):
+            begun = time.time()
+            listen(program, model, pcm, hint(r))
+            timed(time.time() - begun, len(pcm) / 16000)
+            live.send({"t": "speech"})
+            return
+
+
+def follows_rule(chan, tgt):
+    return alerts.rule(chan, tgt)["text"] or recaps.wants(chan, tgt)  # a recap is made from transcripts
+
+
+def earlier(hours):
+    """Recordings of the last so many hours that have no transcript, on the channels and talkgroups that get one now."""
+    rows = q("""SELECT c.id,c.chan,c.tgt,c.to_radio,c.start,c.ms FROM calls c LEFT JOIN texts t ON t.call_id=c.id
+                WHERE c.wav IS NOT NULL AND c.start>=? AND t.call_id IS NULL ORDER BY c.id""", int(time.time()) - hours * 3600)
+    keep = {}  # few rules, many calls
+    for k in {(r["chan"], None if r["to_radio"] else r["tgt"]) for r in rows}:
+        keep[k] = follows_rule(*k)
+    return [r for r in rows if keep[r["chan"], None if r["to_radio"] else r["tgt"]]]
+
+
+def count_earlier(hours):
+    rows = earlier(hours)
+    seconds = sum(r["ms"] or 0 for r in rows) / 1000
+    load = busy()
+    slow = load is not None and load >= .95  # new calls alone keep it busy, so it would never get to these
+    return {"calls": len(rows), "audio": round(seconds), "slow": slow, "work": round(seconds * state["speed"] / (1 - load)) if load is not None and not slow else None}
+
+
+def add_earlier(hours):
+    rows, now = earlier(hours), int(time.time())
+    for i in range(0, len(rows), 400):
+        part = [r["id"] for r in rows[i:i + 400]]
+        q(f"INSERT OR IGNORE INTO texts(call_id,at,back) VALUES {','.join(['(?,?,1)'] * len(part))}", *[v for c in part for v in (c, now)])
+    again()
+    live.send({"t": "speech"})
+    return len(rows)
 
 
 def paged(chan):
@@ -63,20 +129,18 @@ def status(role):
     """How far behind it is. The numbers count everything, the calls listed are only those this role may see."""
     now, model = time.time(), settings["speech_model"]
     size = read_json(LIST, {}).get("files", {}).get(model, {})
-    w = q(f"SELECT COUNT(*) AS n, COALESCE(SUM(c.ms),0) AS ms, MIN(c.start) AS oldest {WAITING}")[0]
-    # What came in during the last hour tells whether it keeps up.
-    came = q("SELECT COALESCE(SUM(c.ms),0) AS ms FROM texts t JOIN calls c ON c.id=t.call_id WHERE c.start>=?", int(now) - 3600)[0]["ms"] / 1000
+    w = q(f"SELECT COUNT(*) AS n, COALESCE(SUM(c.ms),0) AS ms, MIN(CASE WHEN t.back THEN NULL ELSE c.start END) AS oldest, COALESCE(SUM(t.back),0) AS back {WAITING}")[0]
     done = q("SELECT COUNT(*) AS n, COALESCE(SUM(at>=?),0) AS hour FROM texts WHERE text IS NOT NULL AND at>=?", int(now) - 3600, int(now) - 86400)[0]
-    load = came * state["speed"] / 3600 if state["speed"] else None
+    load = busy()
     left = w["ms"] / 1000 * state["speed"] / (1 - load) if load is not None and load < .95 else None
     see, args = users.visible(role)
     cols = "id,start,ms,src,tgt,to_radio,proto,chan"
     mine = lambda ids: {r["id"]: r for r in q(f"SELECT {cols} FROM calls WHERE id IN ({users.marks(ids)}) AND {see}", *ids, *args)}
     cur, last = dict(current), list(recent)
     known = mine([x["id"] for x in last + ([cur] if cur else [])])
-    line = q(f"SELECT {cols} FROM calls WHERE id IN (SELECT call_id FROM texts WHERE text IS NULL) AND id!=? AND {see} ORDER BY (SELECT at FROM texts WHERE call_id=calls.id) DESC, id DESC LIMIT 12", cur.get("id", 0), *args)
+    line = q(f"SELECT {cols} FROM calls WHERE id IN (SELECT call_id FROM texts WHERE text IS NULL) AND id!=? AND {see} ORDER BY (SELECT back FROM texts WHERE call_id=calls.id), (SELECT at FROM texts WHERE call_id=calls.id) DESC, id DESC LIMIT 12", cur.get("id", 0), *args)
     return {**info(), "helper": offload.shown(), "model": model, "bytes": size.get("bytes"), "installed": os.path.exists(os.path.join(HOME, size.get("name", "-"))),
-            "retry": max(0, round(retry_at - now)) if state["step"] == "error" else 0, "audio": round(w["ms"] / 1000), "oldest": w["oldest"], "left": left and round(left), "load": load and round(load, 2),
+            "retry": max(0, round(retry_at - now)) if state["step"] == "error" else 0, "audio": round(w["ms"] / 1000), "oldest": w["oldest"], "earlier": w["back"], "left": left and round(left), "load": load and round(load, 2),
             "hour": done["hour"], "day": done["n"], "now": {**known[cur["id"]], "for": round(now - cur["began"])} if cur.get("id") in known else None,
             "queue": line, "recent": [{**x, **known[x["id"]]} for x in reversed(last) if x["id"] in known]}
 
@@ -422,14 +486,13 @@ def waiting():
         del claimed[k]
     skip = list(claimed)
     return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.kind,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id
-                           WHERE t.text IS NULL AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
+                           WHERE t.text IS NULL AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.back, t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
 
 
 def finished(r, words, took, heard, seconds):
     """Keep what was heard and tell whoever is waiting for it."""
     if heard and seconds:
-        pace[:] = pace[0] * .95 + took, pace[1] * .95 + seconds
-        state["speed"] = round(pace[0] / pace[1], 2)
+        timed(took, seconds)
     recent.append({"id": r["id"], "took": round(took, 1), "after": round(time.time() - r["start"] - (r["ms"] or 0) / 1000), "words": len(words)})
     q("UPDATE texts SET text=?,words=?,at=? WHERE call_id=?", " ".join(w[0] for w in words), json.dumps(words), int(time.time()), r["id"])
     alerts.check_call(r["uid"])
@@ -496,7 +559,7 @@ def loop():
     while True:
         wake.wait(5)
         wake.clear()
-        q("DELETE FROM texts WHERE text IS NULL AND at<?", int(time.time()) - GIVE_UP)
+        q("DELETE FROM texts WHERE text IS NULL AND NOT back AND at<?", int(time.time()) - GIVE_UP)
         while True:
             if offload.takes_over():
                 state.update(step="helper", error="", count=None)
@@ -516,6 +579,7 @@ def loop():
                 state.update(step="work" if rows else "ready", error="")
                 live.send({"t": "speech"})
                 if not rows:
+                    time_it(program, model)
                     break
                 path, begun = rec_path(r["wav"]), time.time()
                 current.update(id=r["id"], began=begun)

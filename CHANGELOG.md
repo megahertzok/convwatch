@@ -2,9 +2,11 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
-## 1.17 (not released yet)
+## 1.17 (2026-12-30)
 
 - New: noise cleanup for recordings of AM and analog channels, off until you tick a channel under Settings, Noise cleanup. An AI filter (DeepFilterNet3) turns down the hiss on this computer, and no audio leaves it. The original recording is always kept, and a button in the player switches between the two. Listen live is not cleaned. The speed on a Raspberry Pi has not been measured yet; the page shows it.
+- New: transcripts for recordings you already had. Under Settings, Transcripts, Earlier recordings, choose how many hours or days to go back, and see about how long that takes before you start. New calls still go first.
+- Fixed: writing the transcript of an old recording could send a watchdog or unknown radio alert, or hold back a keyword alert for a new call. Calls older than an hour are now marked without an alert.
 - Changed: the Watch and Transcripts pages are grouped by what they do, with a checkbox per channel, instead of one block per channel. Each page has one Save button that stays in reach, says when something is not saved yet, and can undo your changes. Rules you already made are kept.
 - Changed: talkgroups that differ from their channel are now one list per page, called Talkgroup exceptions.
 

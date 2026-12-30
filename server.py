@@ -422,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/noise": ("admin", "noise_state"), "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcripts": ("recordings", "transcript_status"),
+           "/api/noise": ("admin", "noise_state"), "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcribe/earlier": ("admin", "earlier_count"), "/api/transcripts": ("recordings", "transcript_status"),
            "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
            "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals/dmr": ("expert", "signal_sources"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
@@ -433,7 +433,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/alarm/clear": ("alarms", "clear_alarm"), "/api/keep": ("keep", "keep"),
             "/api/incidents/save": ("incidents", "incident_save"), "/api/incidents/add": ("incidents", "incident_add"), "/api/incidents/note": ("incidents", "incident_note"),
             "/api/incidents/drop": ("incidents", "incident_drop"), "/api/incidents/remove": ("incidents", "incident_remove"),
-            "/api/transcribe/retry": ("admin", "transcribe_retry"), "/api/transcribe/skip": ("admin", "transcribe_skip"),
+            "/api/transcribe/retry": ("admin", "transcribe_retry"), "/api/transcribe/skip": ("admin", "transcribe_skip"), "/api/transcribe/earlier": ("admin", "earlier_add"),
             "/api/helper/pair": ("admin", "helper_pair"), "/api/helper/set": ("admin", "helper_set"), "/api/helper/forget": ("admin", "helper_forget"),
             "/api/mqtt": ("admin", "mqtt_save"), "/api/roast": ("recaps", "roast"), "/api/claude": ("admin", "claude_save"), "/api/claude/forget": ("admin", "claude_forget"), "/api/claude/test": ("admin", "claude_test"), "/api/recap": ("recaps", "recap"),
             "/api/backup": ("admin", "backup_make"), "/api/backup/read": ("admin", "backup_read"), "/api/backup/restore": ("admin", "backup_restore"), "/api/transcribe": ("admin", "transcribe"),
@@ -1350,6 +1350,12 @@ class Handler(BaseHTTPRequestHandler):
             transcribe.add(r["id"], True)
         transcribe.again()
         self.reply(transcribe.info())
+
+    def earlier_count(self, a):
+        self.reply(transcribe.count_earlier(number(a.get("hours", [""])[0], 1, 87600, "The time to go back", int)))
+
+    def earlier_add(self, b):
+        self.reply({"calls": transcribe.add_earlier(number(b.get("hours"), 1, 87600, "The time to go back", int))})
 
     def transcribe_retry(self, _):
         transcribe.again()

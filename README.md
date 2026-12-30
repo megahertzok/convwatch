@@ -304,6 +304,12 @@ itself is never changed.
 **Transcripts right now**, on the same settings page, shows the download, what is being written, what waits, how far behind it is
 and when it should catch up. The Playback page has a short version. Newest calls go first.
 
+**Earlier recordings**, on the same page, writes transcripts for what was recorded before you turned them on. Choose how many hours
+or days to go back. While you choose, it shows how many recordings that is and
+about how long the work will take. For that, ConvWatch times itself on one recording first.
+New calls always go before these, and no alerts are sent for words in calls older than an hour. A long time back can keep a Pi
+busy for days. **Clear the queue** stops it.
+
 ### Transcribe on another computer (optional)
 
 Transcripts work a small Pi hard. A faster computer at home, such as a server or an old desktop, can write them instead. It is

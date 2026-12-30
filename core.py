@@ -424,6 +424,8 @@ for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone T
             if m:
                 db.execute("UPDATE calls SET lat=?,lon=?,detail=? WHERE id=?",
                            (float(m[1]), float(m[2]), r["detail"].replace(m[0], "").strip(), r["id"]))
+if "back" not in {r["name"] for r in db.execute("PRAGMA table_info(texts)")}:
+    db.execute("ALTER TABLE texts ADD COLUMN back INTEGER DEFAULT 0")  # 1 for recordings from before transcripts were on
 # "morse" is what a recording says in Morse code: NULL until someone looked, "" if nothing.
 db.execute("CREATE INDEX IF NOT EXISTS calls_place ON calls(start) WHERE lat IS NOT NULL")
 

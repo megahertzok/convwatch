@@ -204,6 +204,10 @@
           <p id="text-off" class="hint" hidden>Tick a channel to choose the speech model. After saving, the queue and the option to use another computer show here too. Anything you set there before is kept.</p>
           <div class="savebar"><p class="err" role="alert"></p><span class="unsaved" role="status"></span><button type="button" class="undo" hidden>Undo changes</button><button class="primary">Save</button></div></form>
         <div id="tq-settings" class="card tq"></div>
+        <form id="earlier" class="card"><h2>Earlier recordings</h2><p class="hint">Recordings from before you turned transcripts on have no text. ConvWatch can go back and write it, for the channels and talkgroups you saved above. New calls always go first.</p>
+          <div class="back"><label for="back-n">Go back</label><input id="back-n" type="number" min="1" max="3650" value="24" required inputmode="numeric"><select id="back-unit" aria-label="Hours or days"><option value="1">hours</option><option value="24">days</option></select><button>Write transcripts</button></div>
+          <div id="back-stats" class="stats" hidden></div>
+          <p id="back-now" class="hint" role="status"></p></form>
         <div class="card" id="helper"><h2>Transcribe on another computer (optional)</h2>
           <p class="hint">A faster computer at home can write the transcripts, so this one does not have to. It connects to this computer and fetches the audio over your own network. It costs nothing and nothing goes to the internet.</p>
           <p id="hp-state"></p>

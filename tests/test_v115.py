@@ -185,7 +185,7 @@ class Words(Base):
         return r
 
     def write(self, uid, text):
-        core.q("INSERT OR REPLACE INTO texts VALUES((SELECT id FROM calls WHERE uid=?),1,?,'[]')", uid, text)
+        core.q("INSERT OR REPLACE INTO texts(call_id,at,text,words) VALUES((SELECT id FROM calls WHERE uid=?),1,?,'[]')", uid, text)
         alerts.check_call(uid)
 
     def test_the_next_transmission_within_five_seconds(self):
