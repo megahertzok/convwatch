@@ -22,6 +22,7 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - Tone-out alerts, a silent channel alarm and a radio report card
 - Optional MQTT for Home Assistant
 - Decodes AES-256, DES and ADP (ARC4) calls when you load the key. Calls with an unknown key are logged and muted
+- Optional, advanced: lock keys and the recordings of encrypted calls with a passphrase, or keep keys in memory only
 - Radio and talkgroup names, typed in or imported from CSV
 - Audio kept for a number of days or until the folder reaches a size, whichever comes first. Star what you want to keep forever
 - Finds an RTL-SDR dongle or MMDVM board, and repairs their drivers from the web page
@@ -234,15 +235,19 @@ To load many keys at once without one, download the sample CSV from that page, f
 with each line before it saves anything. Key IDs can be hex or decimal, and keys can be upper or lower case. In Excel, format
 the ID and key columns as Text first, or it will quietly damage them. Delete the file afterward, because it holds your keys.
 
-### How keys are kept
+### Key protection (optional, advanced)
 
-Keys never appear in the web page again after you save them. Choose how they are stored under Settings, Encryption keys:
+**This is completely optional. You do not have to set anything up.** By default ConvWatch keeps keys in a file only the service can read,
+and everything works by itself after a power cut. Skip this unless your agency needs keys and recordings to be unreadable on a stolen SD
+card, and somebody is there to type a passphrase after every reboot.
+
+To turn it on, choose one of the two protected ways under Settings, Encryption keys, Key protection:
 
 | | Keys | Recordings and transcripts of encrypted calls | After a reboot or power cut |
 |---|---|---|---|
 | **As a file** (default) | Not encrypted, in `/var/lib/convwatch`, readable only by the service and root | Not encrypted | Works by itself |
-| **Locked with a passphrase** | Encrypted on the disk | Encrypted on the disk | Encrypted calls are muted and their recordings locked until an administrator types the passphrase |
-| **In memory only** | Never written, only the names and key IDs | Encrypted on the disk | Type the passphrase for the recordings, then enter or import the keys again |
+| **Locked with a passphrase** (advanced) | Encrypted on the disk | Encrypted on the disk | Encrypted calls are muted and their recordings locked until an administrator types the passphrase |
+| **In memory only** (advanced) | Never written, only the names and key IDs | Encrypted on the disk | Type the passphrase for the recordings, then enter or import the keys again |
 
 The passphrase goes through scrypt and is never stored. Everything is encrypted with AES-256-GCM. Clear and analog calls stay as they are.
 When you switch, ConvWatch encrypts the recordings you already have in the background, and the page shows how many are left. Going back to
@@ -256,9 +261,14 @@ P25 systems with a KMF (key management facility) replace their TEKs (traffic enc
 decrypted at any later time by someone who recorded the radio signal and gets hold of its TEK. In memory only leaves no such copy
 behind. ConvWatch does not receive keys over the air (OTAR), so enter or import each new TEK yourself.
 
+**Keys sent over the air are never logged,** whichever way you choose. Key management travels in data packets, and the decoder may even
+decrypt a packet if you loaded the key for it. Of such a packet, and of any packet with user data, only the header reaches the signaling
+log: who, when and what kind. Its contents are dropped before anything is written. The first start of 1.18 also removes such contents from
+the log that older versions left, and the next update removes them from the backups that updates make.
+
 What this does not protect:
 
-- **Who called whom and when.** The call log, radio IDs and names are not encrypted.
+- **Who called whom and when.** The call log, radio IDs, names, positions and text messages from radios are not encrypted.
 - **Someone who is root while the keys are unlocked** can read them from memory. The decoder needs them there.
 - **What leaves this computer.** Alerts, recaps by Claude and MQTT still send what you turned on for them, a transcript helper still gets the
   audio, and anything you download or export is not encrypted.

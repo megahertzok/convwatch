@@ -237,6 +237,30 @@ class Sealed(unittest.TestCase):
         attention.tick()
         self.assertEqual([t for _, t in self.out][-2:], ["Action needed: 1 encryption key has to be entered again", "The encryption keys are back"])
 
+    def test_keys_sent_over_the_air_are_not_logged(self):
+        """The decoder prints a data packet after decrypting it, if it has the key for that."""
+        sg, tek = server.signaling, "A1B2C3D4E5F60718293A4B5C6D7E8F90"
+        head = lambda sap, fmt=0x15: bytes([0x40 | fmt | 0x20, 0xC0 | sap, 0]) + (7001).to_bytes(3, "big") + bytes([0x83, 0, 0, 0, 0, 0])
+        es, ext = bytes(9) + bytes([0x84, 0x0A, 0x01, 0xC0 | 41]), bytes([0, 0xC0 | 1]) + bytes(10)
+        packets = {40: head(40), 41: head(41), 1: head(1) + es, 31: head(31) + ext + es, 4: head(4), 0: head(0), 48: head(48), 63: head(63), 17: head(17)}
+        cls = next(v for v in vars(radio).values() if isinstance(v, type) and hasattr(v, "catch"))
+        c = cls.__new__(cls)
+        c.id, c.recent, c.nac, c.site, c.c = 1, {}, 0x293, 0, {"nac": ""}
+        q("DELETE FROM frames")
+        for sap, p in packets.items():
+            for word in ("CW-PDU", "CW-BADPDU"):
+                self.assertTrue(c.on_line(f"{word} {p.hex().upper()}{tek}"))
+        rows = q("SELECT title,raw,crc FROM frames ORDER BY id")
+        self.assertEqual((len(rows), {len(r["raw"]) for r in rows}), (18, {24}))
+        self.assertEqual([r["title"].split(" packet")[0] for r in rows if r["crc"]][:4], ["Key management (OTAR)"] + ["Encrypted key management (OTAR)"] * 3)
+        self.assertEqual(rows[0]["raw"], head(40).hex().upper())
+        self.assertEqual(disk(tek.encode(), bytes.fromhex(tek)), [])
+        self.assertIn(tek, sg.decode(f"CW-PDU {head(61).hex().upper()}{tek}")["raw"], "trunking messages stay whole")
+        q("INSERT INTO frames(at,last,chan,kind,sig,title,raw) VALUES(1,1,1,'PDU','data','x',?)", head(40).hex().upper() + tek)
+        self.assertEqual(disk(tek.encode()), [tek.encode()])
+        core.forget_packets()
+        self.assertEqual((disk(tek.encode()), q("SELECT raw FROM frames ORDER BY id DESC LIMIT 1")[0]["raw"]), ([], head(40).hex().upper()))
+
     def test_who_hears_about_it(self):
         self.assertIn("action", alerts.EVENTS)
         json.dump([{"id": "a", "kind": "ntfy", "events": ["health"]}, {"id": "b", "kind": "ntfy", "events": ["tone"]}, {"id": "c", "kind": "ntfy", "v": 2, "events": ["health"]}], open(core.P("alerts.json"), "w"))

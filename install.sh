@@ -333,19 +333,26 @@ if os.path.exists(sys.argv[1]):
 PY
   echo "$was" > "$to/commit"
   ls -1d $BACKUP/*/ | head -n -3 | xargs -r rm -rf
-  # Once someone protects the keys, what was said in encrypted calls does not stay readable in these copies either.
+  # Nothing that needs protection stays readable in these copies: keys sent over the air that older versions logged with their
+  # packet, and, once someone protects the keys, what was said in encrypted calls.
   python3 - "$DATA/keyring.json" $BACKUP/*/calls.db <<'PY'
 import json, os, sqlite3, sys
+todo = ["UPDATE frames SET raw=substr(raw,1,24) WHERE kind='PDU' AND length(raw)>24"]
 if os.path.exists(sys.argv[1]) and json.load(open(sys.argv[1])).get("mode") != "open":
-    for f in sys.argv[2:]:
-        db = sqlite3.connect(f)
-        for sql in ("DELETE FROM texts WHERE call_id IN (SELECT id FROM calls WHERE enc)", "DELETE FROM recaps", "DELETE FROM incident_items WHERE call_id IS NULL AND by='Claude'"):
-            try:
-                db.execute(sql)
-            except sqlite3.OperationalError:
-                pass  # from before there were any
-        db.commit()
+    todo += ["DELETE FROM texts WHERE call_id IN (SELECT id FROM calls WHERE enc)", "DELETE FROM recaps", "DELETE FROM incident_items WHERE call_id IS NULL AND by='Claude'"]
+for f in sys.argv[2:]:
+    if not os.path.exists(f):
+        continue
+    db = sqlite3.connect(f)
+    for sql in todo:
+        try:
+            db.execute(sql)
+        except sqlite3.OperationalError:
+            pass  # from before there were any
+    db.commit()
+    if db.total_changes:
         db.execute("VACUUM")
+    db.close()
 PY
   echo "Backup saved."
 }

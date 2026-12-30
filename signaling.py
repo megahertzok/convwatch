@@ -46,8 +46,11 @@ LINK_CONTROL = {
     0x0F: "Call ended", 0x10: "Group affiliation query", 0x11: "Registration command", 0x12: "Authentication command",
     0x13: "Status query", 0x17: "Extended function command", 0x18: "Channel identifier update", 0x20: "Control channel broadcast",
     0x22: "Adjacent site", 0x23: "Site status", 0x24: "Network status"}
+# Only the inside of these data packets is kept. The rest can carry keys (OTAR, also as plain packet data), messages or, if a key for it is
+# loaded, what the decoder decrypted, so of those only the header reaches the log.
+OPEN_SAP = {5, 6, 32, 34, 61}
 SAP = {0: "User data", 1: "Encrypted user data", 2: "Circuit data", 4: "Packet data", 5: "Address resolution", 6: "Packet data control",
-       31: "Extended addressing", 32: "Registration and authorization", 34: "System configuration", 48: "Location",
+       31: "Extended addressing", 32: "Registration and authorization", 34: "System configuration", 40: "Key management (OTAR)", 41: "Encrypted key management (OTAR)", 48: "Location",
        61: "Trunking control", 63: "Encrypted trunking control"}
 ALG = {0x80: "clear", 0x81: "DES-OFB", 0x83: "Triple DES", 0x84: "AES-256", 0x85: "AES-128", 0x9F: "DES-XL", 0xAA: "ADP"}
 
@@ -151,7 +154,13 @@ def describe_pdu(d):
         return message("other", "Short data packet")
     fmt, out = d[0] & 0x1F, bool(d[0] & 0x20)
     unit = int.from_bytes(d[3:6], "big")
-    what = "Data response" if fmt == 0x03 else SAP.get(d[1] & 0x3F, f"Data, service {d[1] & 0x3F}")
+    sap = d[1] & 0x3F
+    at = 12
+    if sap == 31 and len(d) > at + 1:  # the service comes after the longer address, and after the encryption header
+        sap, at = d[at + 1] & 0x3F, at + 12
+    if sap == 1 and len(d) > at + 12 and d[at + 12] & 0x3F in (40, 41):
+        sap = 41
+    what = "Data response" if fmt == 0x03 else SAP.get(sap, f"Data, service {sap}")
     return message("data", f"{what} packet, {d[6] & 0x7F} blocks, " + ("to radio" if out else "from radio"),
                    0 if out else unit, unit if out else 0, out)
 
@@ -205,6 +214,11 @@ def describe_csbk(d):
     return message("other", f"Unrecognized {maker} control block, opcode {op:02X}")
 
 
+def kept(d):
+    """What of a data packet goes into the log."""
+    return d if d[0] & 0x1F != 3 and d[1] & 0x3F in OPEN_SAP else d[:12]
+
+
 ESS = re.compile(r"^(HDU|LDU2)\s+ALG ID: 0x([0-9A-F]{2}) KEY ID: 0x([0-9A-F]{4}) MI: 0x([0-9A-F]+)")
 
 
@@ -231,13 +245,13 @@ def decode(line, conventional=True):
         return None
     if not crc:  # damaged on the air: keep the bytes, trust none of them
         m = message("damaged", "Damaged " + {"TSBK": "signaling block", "PDU": "data packet"}[kind] + ", not decoded")
-        return {**m, "kind": kind, "op": None, "mfid": None, "crc": False, "raw": d.hex().upper(), "key": line}
+        return {**m, "kind": kind, "op": None, "mfid": None, "crc": False, "raw": (kept(d) if kind == "PDU" else d).hex().upper(), "key": line}
     op, mfid = (d[0] & 0x3F, d[1]) if kind != "PDU" else (d[1] & 0x3F, d[2])
     if kind == "LC" and d[0] & 0x40:
         mfid = 0
     m = describe_tsbk(op, mfid, d[2:10], conventional, bool(d[0] & 0x40)) if kind == "TSBK" else \
         describe_lc(d) if kind == "LC" else describe_pdu(d)
-    return {**m, "kind": kind, "op": op, "mfid": mfid, "crc": True, "raw": d.hex().upper(), "key": line}
+    return {**m, "kind": kind, "op": op, "mfid": mfid, "crc": True, "raw": (kept(d) if kind == "PDU" else d).hex().upper(), "key": line}
 
 
 MDC_ARG = {(0x2B, 0x00): "Radio disable", (0x2B, 0x0C): "Radio enable", (0x11, 0x8A): "Remote monitor", (0x63, 0x85): "Radio check",

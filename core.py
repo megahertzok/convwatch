@@ -517,6 +517,23 @@ def decode_again():
 
 decode_again()
 
+
+def forget_packets():
+    """Data packets used to be logged whole. Keys sent over the air could be in there, so only their headers stay."""
+    rows = [(signaling.kept(bytes.fromhex(r["raw"])).hex().upper(), r["id"]) for r in q("SELECT id,raw FROM frames WHERE kind='PDU' AND length(raw)>24")
+            if re.fullmatch(r"([0-9A-F]{2})+", r["raw"])]
+    rows = [x for x in rows if len(x[0]) == 24]
+    if rows:
+        with lock:
+            db.execute("PRAGMA secure_delete=ON").fetchall()  # the old bytes are overwritten, not only let go
+            db.execute("BEGIN")
+            db.executemany("UPDATE frames SET raw=? WHERE id=?", rows)
+            db.execute("COMMIT")
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+forget_packets()
+
 # ---------------------------------------------------------------- recordings
 def rec_path(name):
     if not re.fullmatch(r"(\d{1,4}/)?[^/]+\.wav", name or ""):  # channels after the first have their own numbered folder

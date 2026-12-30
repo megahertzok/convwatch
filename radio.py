@@ -313,7 +313,7 @@ class Channel:
                     if self.on_line(line):
                         continue
                 except Exception as e:  # one odd message must never stop the decoder
-                    log("signaling:", repr(e), line[:100])
+                    log("signaling:", type(e).__name__, line.split(" ")[0])  # never the message, it may hold a key
                 self.note(line)
             code = self.proc.wait()
             if self.stopping:
