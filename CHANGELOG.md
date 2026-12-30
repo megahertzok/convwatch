@@ -2,7 +2,7 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
-## 1.18 (not released yet)
+## 1.18 (2026-12-30)
 
 - Fixed: keys sent over the air (OTAR) could end up in the signaling log, because it kept data packets whole, and a packet that the decoder could decrypt was logged decrypted. Now only the header of such packets is kept. Contents that older versions logged are removed at the first start. If your system sent keys over the air while ConvWatch was listening, treat an older copy of the call log as sensitive.
 - New, optional and advanced: choose how encryption keys are kept, under Settings, Encryption keys, Key protection. You do not have to change anything. As a file like before, locked with a passphrase, or in memory only so they never reach the SD card. Locked keys need the passphrase after a reboot or power cut, not after an update.
