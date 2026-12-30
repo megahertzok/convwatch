@@ -3,6 +3,7 @@
 const lyr = $('#lyrics'), ball = el('i', {className: 'ball'}), calm = matchMedia('(prefers-reduced-motion:reduce)');
 let sung = [], ride = 0;
 async function showWords(c) {
+  const code = $('#pl-morse'); code.hidden = !c.morse; code.replaceChildren(...(c.morse ? [keyed(c)] : []));
   sung = []; lyr.hidden = true; const b = $('#pl-text'); b.hidden = !(me.admin && c.text == null); b.disabled = false; b.textContent = 'Transcribe';
   b.onclick = guard(async () => { b.disabled = true; const r = await api('transcribe', {ids: [c.id]}); b.textContent = r.waiting > 1 ? `Waiting, ${r.waiting - 1} ahead` : 'Listening'; showWords.wait = c.id; });
   if (!c.text) return;
@@ -24,7 +25,10 @@ function hop() {
 }
 for (const e of ['play', 'seeked', 'pause']) $('#audio').addEventListener(e, hop);
 function wordsArrived(rows) { const c = rows.find(r => r.id === showWords.wait && r.text != null); if (c && playingId === c.id) { showWords.wait = 0; playingCall.text = c.text; if (!c.text) toast('No words were recognized in that one.'); guard(showWords)(playingCall); } }
-const quote = c => c.text ? el('q', {className: 'say', textContent: c.text}) : '';
+const said = c => c.text ? el('q', {className: 'say', textContent: c.text}) : '';
+// Morse code gets its own look everywhere, so nobody takes it for speech
+const keyed = c => el('span', {className: 'morse'}, el('b', {}, el('i', {ariaHidden: 'true'}), 'Morse code'), el('span', {textContent: c.morse}));
+const quote = c => c.morse ? el('span', {className: 'say both'}, keyed(c), said(c)) : said(c);
 
 // ---- stars: kept until someone takes the star off
 function star(c, list) {

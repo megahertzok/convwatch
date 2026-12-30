@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS incident_calls ON incident_items(call_id);""")
 
 MOST = 1000
 HELD = "id IN (SELECT call_id FROM incident_items WHERE call_id IS NOT NULL)"  # cleanup leaves these alone
-COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
 
 
 def find(i):
@@ -35,7 +35,7 @@ def detail(i, role):
     there = {r["id"] for r in q("SELECT id FROM calls WHERE id IN (SELECT call_id FROM incident_items WHERE incident=?)", d["id"])}
     if not users.may(role, "recordings"):
         for c in calls.values():
-            c["text"], c["has_audio"] = None, 0
+            c["text"], c["morse"], c["has_audio"] = None, None, 0
     out = [{"item": x["id"], "at": x["at"], "by": x["by"], "note": x["text"]} if x["call_id"] is None else {"item": x["id"], "at": x["at"], "call": calls[x["call_id"]]}
            for x in items if x["call_id"] is None or x["call_id"] in calls]
     return {**d, "items": out, "hidden": sum(x["call_id"] in there and x["call_id"] not in calls for x in items)}
@@ -137,9 +137,10 @@ def package(f, i, role, safe):
             page.append("<section><time>" + clock(c["start"]) + "</time><div><p><b>" + e(who) + "</b>" + (" to " + e(to) if to else "")
                         + (' <span class="bad">EMERGENCY</span>' if c["emergency"] else "") + "</p><small>" + e(facts) + "</small>"
                         + ('<audio controls preload="none" src="' + e(file) + '"></audio>' if file else "")
+                        + ("<p><b>Morse code</b> " + e(c["morse"]) + "</p>" if c["morse"] else "")
                         + ("<p>&ldquo;" + e(c["text"]) + "&rdquo;</p>" if c["text"] else "") + "</div></section>")
             table.writerow([clock(c["start"]), what, safe(who), c["src"] or "", safe(to), c["tgt"] or "", safe(chan.get(c["chan"], "")), length,
-                            "yes" if c["emergency"] else "", "yes" if c["enc"] else "", file, safe(c["text"] or "")])
+                            "yes" if c["emergency"] else "", "yes" if c["enc"] else "", file, safe(c["text"] or (f"Morse code: {c['morse']}" if c["morse"] else ""))])
         site = settings["department"] or "ConvWatch"
         left = f" {d['hidden']} more calls are not included, because the person who exported this may not hear them." if d["hidden"] else ""
         z.writestr("incident.html", f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{e(d["name"])}</title><style>{STYLE}</style>'

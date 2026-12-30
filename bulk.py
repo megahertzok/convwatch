@@ -103,7 +103,7 @@ def package(send, f, role, n, safe):
     clean = lambda s: re.sub(r"[^A-Za-z0-9 _-]", "", s).strip()[:40]
     sheet = io.StringIO()
     table = csv.writer(sheet)
-    table.writerow(["time", "seconds", "channel", "radio_id", "radio_name", "target_id", "target_name", "protocol", "emergency", "encrypted", "file", "transcript"])
+    table.writerow(["time", "seconds", "channel", "radio_id", "radio_name", "target_id", "target_name", "protocol", "emergency", "encrypted", "file", "transcript", "morse"])
     ids = [r["id"] for r in q(f"SELECT id FROM calls WHERE wav IS NOT NULL AND {w} ORDER BY start,id", *args)]
     done = 0
     with zipfile.ZipFile(Out(send), "w", zipfile.ZIP_STORED) as z:
@@ -125,7 +125,7 @@ def package(send, f, role, n, safe):
                 continue
             done += 1
             table.writerow([time.strftime("%Y-%m-%d %H:%M:%S", at), (r["ms"] or 0) / 1000, safe(chan), shown if mdc and not who else r["src"] or "", safe(who), r["tgt"] or "", safe(to),
-                            r["proto"], "yes" if r["emergency"] else "", "yes" if r["enc"] else "", file, safe(r["text"] or "")])
+                            r["proto"], "yes" if r["emergency"] else "", "yes" if r["enc"] else "", file, safe(r["text"] or ""), safe(r["morse"] or "")])
         z.writestr("calls.csv", "\ufeff" + sheet.getvalue())
     return done
 

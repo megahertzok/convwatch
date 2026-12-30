@@ -19,7 +19,7 @@ async function loadTimeline() {
   const rows = await api('timeline?' + new URLSearchParams({from, to, chan: pf.chan.value, tg: pf.tg.value, radio: pf.radio.value, say: pf.say.value}));
   // The newest recap of a conversation is shown with it.
   recapOf = new Map(); let mark = 0; for (const r of (await api('recaps?' + new URLSearchParams({from, to}))).sort((a, b) => a.id - b.id)) if (r.kind !== 'daily') { mark += r.id; for (const i of r.ids) recapOf.set(i, r); }
-  loadQueue.soon(); wordsArrived(rows); const said = rows.reduce((n, c) => n + (c.text || '').length + c.keep, mark * 1e6);
+  loadQueue.soon(); wordsArrived(rows); const said = rows.reduce((n, c) => n + (c.text || '').length + (c.morse || '').length + c.keep, mark * 1e6);
   if (said === loadTimeline.said && rows.length === reel.length && rows.at(-1)?.id === reel.at(-1)?.id && rows[0]?.id === reel[0]?.id && loadTimeline.names === JSON.stringify(names)) return;
   loadTimeline.names = JSON.stringify(names); loadTimeline.said = said;
   reel = rows; lanes = [...new Set(rows.map(laneOf))].sort((a, b) => laneName(a).localeCompare(laneName(b)));
@@ -38,7 +38,7 @@ function drawTimeline() {
   const zero = new Date(span[0] * 1000).setHours(0, 0, 0, 0) / 1000;
   for (let t = zero + Math.ceil((span[0] - zero) / step_) * step_; t < span[1]; t += step_) { const i = el('span', {textContent: new Date(t * 1000).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute: '2-digit', ...(step_ < 60 ? {second: '2-digit'} : {})})}); i.style.left = x(t) + 'px'; ticks.push(i); }
   const blocks = reel.map((c, i) => {
-    const b = el('button', {type: 'button', tabIndex: -1, className: c.emergency ? 'emerg' : c.enc ? 'enc' : '', title: `${when(c.start)}, ${c.src ? label(srcType(c), c.src) : 'No ID'}, ${secs(c.ms)}`});
+    const b = el('button', {type: 'button', tabIndex: -1, className: c.emergency ? 'emerg' : c.morse ? 'keyed' : c.enc ? 'enc' : '', title: `${when(c.start)}, ${c.src ? label(srcType(c), c.src) : c.morse ? 'Morse code ' + c.morse : 'No ID'}, ${secs(c.ms)}`});
     b.style.left = x(c.start) + 'px'; b.style.width = Math.max(4, (c.ms || 0) / 1000 / secsWide * width - 1) + 'px'; b.style.top = 26 + lanes.indexOf(laneOf(c)) * 30 + 'px';
     b.dataset.i = i; return b;
   });
@@ -64,7 +64,7 @@ function drawReel() {
     const lens = talk.reduce((n, c) => n + (c.ms || 0), 0);
     box.append(el('div', {className: 'head'}, el('div', {}, el('b', {textContent: when(talk[0].start)}), el('small', {textContent: [`${talk.length} transmission${talk.length > 1 ? 's' : ''}`, air(lens), who > 1 ? who + ' radios' : ''].filter(Boolean).join(', ')})), el('div', {className: 'row'}, ...(may('keep') ? [star(null, talk)] : []), ...(canRecap() && talk.some(c => c.text && recapOk(c)) ? [(() => { const b = el('button', {type: 'button', textContent: 'Recap'}); b.onclick = guard(async () => { const r = await askRecap({ids: talk.map(c => c.id)}, b); box.querySelector('.recap')?.remove(); box.querySelector('.head').after(recapCard(r)); }); return b; })()] : []), ...(may('incidents') ? [button('Add to incident', () => addToIncident(talk))] : []), save, b)),
       ...[...new Set(talk.map(c => recapOf.get(c.id)).filter(Boolean))].map(recapCard),
-      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)}), quote(c)); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, ...(c.flags ? [el('span', {className: 'tag t-no', textContent: c.flags.split(',').map(f => FLAGS[f]).join(', ')})] : []), get); }));
+      ...talk.map((c, k) => { const r = el('button', {type: 'button', className: 'tx'}, el('time', {textContent: new Date(c.start * 1000).toLocaleTimeString([], {hour12: false})}), el('b', {textContent: c.src ? label(srcType(c), c.src) : c.morse ? 'Morse code' : 'No ID'}), el('span', {textContent: laneName(laneOf(c)) + (c.emergency ? ', EMERGENCY' : '')}), el('i', {textContent: secs(c.ms)}), quote(c)); r.dataset.i = first + k; r.onclick = guard(() => start(first + k)); const get = el('a', {className: 'get', href: `api/audio/${c.id}?download`, download: ''}, icon('down')); get.setAttribute('aria-label', 'Download this transmission'); get.title = 'Download'; return el('div', {className: 'txrow'}, r, ...(c.flags ? [el('span', {className: 'tag t-no', textContent: c.flags.split(',').map(f => FLAGS[f]).join(', ')})] : []), get); }));
     out.push(box); i = j;
   }
   $('#pb-list').replaceChildren(...out.reverse());  // newest conversation on top, each one read downward
@@ -100,7 +100,7 @@ function markQueue() {
   const on = queue && (!$('#audio').paused || queue.waiting || waitTimer), c = queue && reel[queue.at];
   $('#pb-play').setAttribute('aria-pressed', !!on); $('#pb-play .txt').textContent = on ? 'Stop' : 'Play all';
   $('#pb-now').textContent = !queue ? `${reel.length} transmission${reel.length === 1 ? '' : 's'}, ${air(reel.reduce((n, c) => n + (c.ms || 0), 0))} of audio. Select any block to start there.`
-    : queue.waiting ? 'Caught up. Waiting for the next call.' : `${queue.at + 1} of ${queue.stop || reel.length}: ${c.src ? label(srcType(c), c.src) : 'No ID'}, ${when(c.start)}`;
+    : queue.waiting ? 'Caught up. Waiting for the next call.' : `${queue.at + 1} of ${queue.stop || reel.length}: ${c.src ? label(srcType(c), c.src) : c.morse ? 'Morse code' : 'No ID'}, ${when(c.start)}`;
   for (const e of document.querySelectorAll('#tl-body [data-i],#pb-list [data-i]')) e.classList.toggle('now', !!queue && +e.dataset.i === queue.at);
 }
 function show() {  // keep the playing block in view, without yanking the page around

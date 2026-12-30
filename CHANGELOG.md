@@ -7,6 +7,8 @@ Newest first. ConvWatch shows this list under Settings, Updates and backup.
 - New: channel type "AM, aircraft" for air traffic control and other AM voice. Short names such as 120.02 and 8.33 kHz channel names such as 118.010 become the real frequency. Checked with a short recording of real AM radio and simulated aircraft, not yet with an antenna.
 - New: a fixed squelch level for AM and analog FM channels, for places where constant interference keeps the automatic squelch open.
 - New: an analog or AM call that has been on for more than 10 minutes says on the Live page that it is a continuous broadcast or interference.
+- New: Morse code in recordings of analog and AM channels, such as the station ID of a repeater, is read and shown as text. It has its own label on Calls, in Playback, in incidents and next to the player. You can search for it, pick "Morse code" under Type, and find it in downloads. Recordings you already have are searched too, newest first.
+- Fixed: a recording that held only Morse code could get a transcript made of names from "Words to expect" and of radios. The beeps are now kept away from the speech model, and such transcripts are removed.
 - Changed: the squelch choice "Signal level" is now called "Automatic". It works as before.
 
 ## 1.15 (2026-12-30)

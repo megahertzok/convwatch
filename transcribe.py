@@ -5,7 +5,7 @@ speech.json. Calls wait in the "texts" table and are done newest first, at low p
 """
 import array, base64, collections, hashlib, http.client, json, math, operator, os, re, shutil, subprocess, tempfile, threading, time, urllib.error, urllib.request, wave
 
-import alerts, offload, recaps, users
+import alerts, morse, offload, recaps, users
 from core import DATA, P, Bad, live, log, names, plain_audio, q, read_json, rec_path, settings, write_private
 
 HOME = os.environ.get("CONVWATCH_SPEECH", P("speech"))
@@ -16,7 +16,7 @@ state = {"step": "off", "count": None, "error": "", "speed": None, "rate": None,
 pace = [0.0, 0.0]  # seconds spent and seconds of audio, the older the less they count
 recent = collections.deque(maxlen=6)  # what was finished since the program started
 current = {}
-wake = threading.Event()
+wake, keyed = threading.Event(), threading.Event()  # there is something to transcribe, and to search for Morse
 retry_at = 0
 THREADS = None  # the helper on another computer may use more
 claimed, failed = {}, collections.Counter()  # calls a helper is working on, and how often one went wrong
@@ -38,6 +38,7 @@ def add(call_id, asked=False):
 
 def recorded(uid):
     """A recording was just tied to its call."""
+    keyed.set()
     r = next(iter(q("SELECT id,chan,tgt,to_radio,ms FROM calls WHERE uid=?", uid)), None)
     tgt = r and (None if r["to_radio"] else r["tgt"])
     if r and (alerts.rule(r["chan"], tgt)["text"] or recaps.wants(r["chan"], tgt) or alerts.needs_text(r)):  # a recap is made from transcripts
@@ -278,6 +279,39 @@ def without_tones(pcm):
     return x.tobytes() if tone else pcm
 
 
+def without_morse(pcm):
+    """The same audio with Morse code silenced, and what it said. The speech model takes the beeps for speech and then
+    repeats the names it was told to expect."""
+    x = array.array("h", pcm[:len(pcm) // 2 * 2])
+    found = morse.find(x)
+    for _, a, b, _ in found:  # the bit of hiss before and after goes with it
+        a, b = a if a > 4800 else 0, b if len(x) - b > 4800 else len(x)
+        x[a:b] = array.array("h", bytes(2 * (b - a)))
+    return x.tobytes() if found else pcm, ", ".join(m[0] for m in found)
+
+
+def look_for_morse():
+    """Read the Morse code in recordings of analog and AM channels, newest first. Older ones, from before this existed, get their turn too."""
+    while True:
+        keyed.clear()
+        while r := next(iter(q("SELECT id,uid,wav,ms FROM calls WHERE kind='analog' AND wav IS NOT NULL AND morse IS NULL ORDER BY id DESC LIMIT 1")), None):
+            text, begun = "", time.time()
+            try:
+                path = rec_path(r["wav"]) if (r["ms"] or 0) < 3600000 else None  # airport weather goes on for days
+                pcm = plain_audio(path)[:8000 * 2 * 600] if path else b""
+                rest, text = without_morse(pcm)
+                # Words that were made up from the beeps, before this kept them away from the speech model
+                if text and not has_voice(without_tones(rest)):
+                    q("UPDATE texts SET text='',words='[]' WHERE call_id=? AND text!=''", r["id"])
+            except Exception as e:  # one odd file must not end the search
+                log("morse:", repr(e))
+            q("UPDATE calls SET morse=? WHERE id=?", text, r["id"])
+            if text:
+                live.send({"t": "calls"})
+            time.sleep(min(5, .05 + 2 * (time.time() - begun)))  # leaves the computer to the decoders most of the time
+        keyed.wait(60)
+
+
 def lead(pcm):
     """Bytes of dead space at the front, left where paging tones were silenced. The model stumbles over it.
     A fifth of a second stays, so the first word is not clipped."""
@@ -387,7 +421,7 @@ def waiting():
     for k in [k for k, at in claimed.items() if now - at > 600]:
         del claimed[k]
     skip = list(claimed)
-    return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id
+    return next(iter(q(f"""SELECT c.id,c.uid,c.start,c.wav,c.ms,c.kind,c.chan,c.src,c.tgt,c.to_radio FROM texts t JOIN calls c ON c.id=t.call_id
                            WHERE t.text IS NULL AND c.id NOT IN ({",".join("?" * len(skip)) or "0"}) ORDER BY t.at DESC, c.id DESC LIMIT 1""", *skip)), None)
 
 
@@ -408,7 +442,7 @@ def make(program, model, pcm, prompt):
     heard = has_voice(clean)
     if not heard:
         return [], heard
-    cut = lead(clean) if clean is not pcm else 0
+    cut = lead(clean)
     words = confident(listen(program, model, clean[cut:], prompt))
     for w in words:
         w[1] += cut // 16  # times count from the start of the recording, not of what was listened to
@@ -424,6 +458,8 @@ def job():
         if not pcm:
             finished(r, [], 0, False, 0)
             continue
+        if r["kind"] == "analog":
+            pcm = without_morse(pcm)[0]
         claimed[r["id"]] = time.time()
         state.update(step="helper", error="")
         current.update(id=r["id"], began=time.time())
@@ -485,6 +521,8 @@ def loop():
                 current.update(id=r["id"], began=begun)
                 live.send({"t": "speech"})
                 pcm = plain_audio(path) if path else b""
+                if r["kind"] == "analog":
+                    pcm = without_morse(pcm)[0]
                 words, heard = make(program, model, pcm, hint(r))
                 finished(r, words, time.time() - begun, heard, len(pcm) / 16000)
             except Handed:

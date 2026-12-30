@@ -28,7 +28,7 @@ async function drawIncident(id) {
     if (x.note != null) return el('div', {className: 'inc note'}, el('time', {textContent: when(x.at)}), el('div', {}, el('p', {textContent: x.note}), el('small', {textContent: 'Note by ' + x.by})), rm);
     const c = x.call, go = el('button', {type: 'button', className: 'play'}, icon('play')); go.setAttribute('aria-label', 'Play recording'); go.onclick = guard(() => play(c, false, follows));
     const box = el('div', {className: 'inc' + (c.id === playingId ? ' now' : '')}, el('time', {textContent: when(c.start)}),
-      el('div', {}, el('p', {}, c.src ? idButton(srcType(c), c.src) : 'No ID', ...(c.tgt ? [' to ', idButton(c.to_radio ? 'radio' : 'tg', c.tgt)] : []), ...(c.emergency ? [' ', el('span', {className: 'tag t-emerg', textContent: 'Emergency'})] : [])), el('small', {textContent: [S.channels.length > 1 ? chanName(c.chan) : '', c.ms ? secs(c.ms) : c.kind === 'signal' ? 'Signal, no voice' : '', c.has_audio ? '' : 'no recording'].filter(Boolean).join(', ')}), quote(c)), el('div', {className: 'row'}, ...(c.has_audio ? [go] : []), rm));
+      el('div', {}, el('p', {}, c.src ? idButton(srcType(c), c.src) : c.morse ? 'Morse code' : 'No ID', ...(c.tgt ? [' to ', idButton(c.to_radio ? 'radio' : 'tg', c.tgt)] : []), ...(c.emergency ? [' ', el('span', {className: 'tag t-emerg', textContent: 'Emergency'})] : [])), el('small', {textContent: [S.channels.length > 1 ? chanName(c.chan) : '', c.ms ? secs(c.ms) : c.kind === 'signal' ? 'Signal, no voice' : '', c.has_audio ? '' : 'no recording'].filter(Boolean).join(', ')}), quote(c)), el('div', {className: 'row'}, ...(c.has_audio ? [go] : []), rm));
     box.dataset.call = c.id; return box;
   }));
 }

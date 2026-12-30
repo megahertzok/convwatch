@@ -54,7 +54,7 @@ class Helper(unittest.TestCase):
         with open(slow, "w") as f:
             f.write("#!/bin/sh\nexec sleep 60\n")
         os.chmod(slow, 0o755)
-        rows = [{"id": n, "uid": f"u{n}", "start": 0, "ms": 1000, "wav": "x", "chan": 1, "src": 0, "tgt": 0, "to_radio": 0} for n in (2, 1)]
+        rows = [{"id": n, "uid": f"u{n}", "start": 0, "ms": 1000, "wav": "x", "kind": "group", "chan": 1, "src": 0, "tgt": 0, "to_radio": 0} for n in (2, 1)]
         left = list(rows)
         waiting = lambda: next((r for r in left if r["id"] not in transcribe.claimed), None)
         voice = array.array("h", ((n * 7919 % 4001) - 2000 for n in range(8000))).tobytes()

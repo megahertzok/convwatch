@@ -210,7 +210,7 @@ def ask_admin(action):
 
 # ---------------------------------------------------------------- web
 CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms," \
-            "to_radio,sig,status,times,lat,lon,chan,flags,keep,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+            "to_radio,sig,status,times,lat,lon,chan,flags,keep,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
 # A finished call that nothing could be made of: encrypted without its key, or no ID and no audio. "ms" stays set after audio expires.
 UNDECODED = "(kind NOT IN ('signal','data','control') AND ms IS NULL AND (enc OR (NOT src AND NOT tgt)))"
 
@@ -237,14 +237,15 @@ def call_filter(a, role):
         args.append(int(g("chan")))
     extra = {"signal": "kind='signal'", "location": "lat IS NOT NULL", "analog": "kind='analog'", "emergency": "emergency=1",
              "encrypted": "enc=1", "clear": "enc=0", "audio": "wav IS NOT NULL", "nokey": UNDECODED, "private": "kind='private'",
-             "kept": "keep=1", "flagged": "flags!=''", "text": "id IN (SELECT call_id FROM texts WHERE text!='')", "group": "kind='group'", "data": "kind IN ('data','control')"}.get(g("type"))
+             "kept": "keep=1", "flagged": "flags!=''", "text": "id IN (SELECT call_id FROM texts WHERE text!='')", "morse": "morse!=''" if users.may(role, "recordings") else "0", "group": "kind='group'", "data": "kind IN ('data','control')"}.get(g("type"))
     where.append(extra or "1=1")
     if extra != UNDECODED:
         where.append("NOT " + UNDECODED)
     if g("say"):  # every word has to be in there, in any order
         words = g("say").split()[:8] if users.may(role, "recordings") else []
-        where.append("id IN (SELECT call_id FROM texts WHERE " + " AND ".join(["text LIKE ? ESCAPE '!'"] * len(words)) + ")" if words else "0")
-        args += ["%" + re.sub(r"([!%_])", r"!\1", x) + "%" for x in words]
+        each = lambda column: " AND ".join([column + " LIKE ? ESCAPE '!'"] * len(words))
+        where.append(f"(id IN (SELECT call_id FROM texts WHERE {each('text')}) OR {each('morse')})" if words else "0")
+        args += ["%" + re.sub(r"([!%_])", r"!\1", x) + "%" for x in words] * 2
     if g("before").isdigit():
         where.append("id<?")
         args.append(int(g("before")))
@@ -296,6 +297,7 @@ def without_places(rows, role):
     if not users.may(role, "recordings"):
         for r in rows:
             r.pop("text", None)
+            r.pop("morse", None)
     if not users.may(role, "locations"):
         for r in rows:
             r["lat"] = r["lon"] = None
@@ -599,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
         """Recorded transmissions in the order they happened."""
         lo, hi = (a.get(k, ["0"])[0] for k in ("from", "to"))
         w, args = call_filter({k: v for k, v in a.items() if k in ("radio", "tg", "chan", "say")}, self.role)
-        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,
+        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,morse,
             (SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE wav IS NOT NULL
             AND start>=? AND start<? AND {w} ORDER BY start DESC,id DESC LIMIT 3000""",
                  int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) else 2 ** 40, *args)
@@ -939,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
         c = csv.writer(out)
         c.writerow(["start", "seconds", "radio_id", "radio_name", "target_id", "target_name", "type", "emergency",
                     "encrypted", "algorithm", "key_id", "key_name", "nac", "color_code", "slot", "tone", "protocol",
-                    "frequency_mhz", "recording", "detail", "status", "latitude", "longitude", "channel", "flags", "kept", "transcript"])
+                    "frequency_mhz", "recording", "detail", "status", "latitude", "longitude", "channel", "flags", "kept", "transcript", "morse"])
         for r in without_places(q(f"SELECT *,(SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE {w} ORDER BY id DESC", *args), self.role):
             mdc = r["proto"] == "Analog"
             who = n["radio"] if r["to_radio"] else n["tg"]
@@ -951,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
                         safe(keys.get(f"{r['kid'] or 0:04X}", {}).get("label", "") if r["enc"] else ""),
                         "" if r["nac"] is None else f"{r['nac']:03X}", r["cc"], r["slot"], r["tone"], r["proto"],
                         "" if not r["freq"] else r["freq"] / 1e6,
-                        r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"], safe(chans.get(r["chan"], "")), r["flags"], r["keep"], safe(r.get("text") or "")])
+                        r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"], safe(chans.get(r["chan"], "")), r["flags"], r["keep"], safe(r.get("text") or ""), safe(r.get("morse") or "")])
         self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
 
     def wav(self, cid, download):
@@ -1637,7 +1639,7 @@ def main():
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
     mqtt.start(radio.status, radio.trouble, radio.active, radio.alarms)
-    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, recaps.loop, health.loop):
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, recaps.loop, health.loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):

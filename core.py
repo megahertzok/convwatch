@@ -412,7 +412,7 @@ CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text T
 """)
 for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT",  # added after the first release
                "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL", "chan INTEGER DEFAULT 1",
-               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL"):
+               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL", "morse TEXT"):
     if column.split()[0] in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
         continue
     db.execute("ALTER TABLE calls ADD COLUMN " + column)
@@ -424,6 +424,7 @@ for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone T
             if m:
                 db.execute("UPDATE calls SET lat=?,lon=?,detail=? WHERE id=?",
                            (float(m[1]), float(m[2]), r["detail"].replace(m[0], "").strip(), r["id"]))
+# "morse" is what a recording says in Morse code: NULL until someone looked, "" if nothing.
 db.execute("CREATE INDEX IF NOT EXISTS calls_place ON calls(start) WHERE lat IS NOT NULL")
 
 

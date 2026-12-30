@@ -200,6 +200,10 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   aircraft carriers are offset on purpose. Airport weather (ATIS, AWOS) never pauses, so it makes one endless recording.
   If constant interference keeps the squelch open, choose the fixed squelch level, which analog FM has too. This was checked with a short
   recording of real AM radio and with simulated aircraft, not yet with an antenna.
+- **Morse code** in recordings of analog and AM channels, such as the station ID of a repeater, is read and shown as text with its own label. It has to
+  be a tone that goes on and off, at 5 to 40 words a minute, with at least three characters. An ID under someone's voice is often still read, one buried
+  in noise is not. A Morse ID that a digital channel sends in FM is only heard on the types that include analog. A radio that sends Morse by switching
+  its carrier on and off (CW) is not read. This was checked with one real station ID and with simulated ones.
 - **P25 and analog**, **DMR and analog:** for a frequency that carries both. Each call is logged and recorded as what it was. Two decoders
   share the signal, and the analog one gets silence while the other hears digital, so digital calls are not recorded a second time as noise.
   Analog sound runs about 0.6 seconds behind because of that. It uses more of the processor than a plain channel. "Correct frequency drift

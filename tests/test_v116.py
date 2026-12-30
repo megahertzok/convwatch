@@ -1,12 +1,13 @@
-"""AM for aircraft, and the fixed squelch level."""
-import os, sys, tempfile, unittest
+"""AM for aircraft, the fixed squelch level, and Morse code."""
+import array, math, os, random, sys, tempfile, unittest, wave
 
 os.environ["CONVWATCH_DATA"] = tempfile.mkdtemp()
 for name in [os.path.splitext(f)[0] for f in os.listdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) if f.endswith(".py")]:
     sys.modules.pop(name, None)  # another test file may have loaded these with its own empty folder
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server
-core, radio = server.core, server.radio
+core, radio, transcribe = server.core, server.radio, server.transcribe
+morse = transcribe.morse
 
 
 class Aircraft(unittest.TestCase):
@@ -49,6 +50,90 @@ class Aircraft(unittest.TestCase):
         c = {**core.clean_channel({"frequency_mhz": 119.1, "mode": "am"}), "id": 1}
         with self.assertRaises(core.Bad):
             radio.check([c], [{**core.RECEIVER, "source": "mmdvm", "modem_port": "/dev/ttyACM0"}], True)
+
+
+
+def send(text, wpm=20, hz=800, noise=100, level=6000):
+    """Morse code at 8 kHz, with half a second of near silence around it."""
+    signs, dot, keys = {v: k for k, v in morse.CODE.items()}, 1.2 / wpm, [(0, .5)]
+    for word in text.split():
+        for ch in word:
+            for s in signs[ch]:
+                keys += [(1, dot * (3 if s == "-" else 1)), (0, dot)]
+            keys.append((0, 2 * dot))
+        keys.append((0, 4 * dot))
+    rng, out = random.Random(4), array.array("h")
+    for on, seconds in keys + [(0, .5)]:
+        for _ in range(int(seconds * 8000)):
+            out.append(int(on * level * math.sin(2 * math.pi * hz * len(out) / 8000) + rng.gauss(0, noise)))
+    return out
+
+
+def talk(seconds):
+    out, phase = array.array("h"), 0.0
+    for n in range(int(seconds * 8000)):
+        phase += 2 * math.pi * (130 + 40 * math.sin(n / 900)) / 8000
+        out.append(int((.6 + .4 * math.sin(n / 1100)) * sum(3000 / k * math.sin(k * phase) for k in (1, 2, 3, 5, 7))))
+    return out
+
+
+class Morse(unittest.TestCase):
+    def said(self, sound):
+        return [m[0] for m in morse.find(sound)]
+
+    def test_speeds_and_pitches(self):
+        for text, wpm, hz in (("DE W5ABC", 5, 600), ("KB5XYZ/R", 13, 1020), ("WPXY701", 20, 800), ("W5ABC 146.94", 30, 1200), ("WQAB123", 40, 500)):
+            self.assertEqual(self.said(send(text, wpm, hz)), [text])
+
+    def test_through_noise_and_next_to_speech(self):
+        self.assertEqual(self.said(send("WPXY701", noise=750)), ["WPXY701"])
+        self.assertEqual(self.said(talk(2) + send("WPXY701") + talk(2)), ["WPXY701"])
+
+    def test_what_is_not_morse(self):
+        tone = lambda hz, on, off: array.array("h", (int(6000 * math.sin(2 * math.pi * hz * n / 8000)) if n / 8000 % (on + off) < on else 0 for n in range(32000)))
+        for name, sound in (("speech", talk(20)), ("a steady tone", tone(1000, 9, 0)), ("busy tone", tone(480, .5, .5)), ("beeps", tone(1000, .1, .1)), ("a courtesy K", send("K")),
+                            ("a page", array.array("h", (int(6000 * math.sin(2 * math.pi * (707.3 if n < 8000 else 953.7) * n / 8000)) for n in range(32000)))), ("nothing", array.array("h"))):
+            self.assertEqual(self.said(sound), [], name)
+
+    def test_the_speech_model_never_gets_the_beeps(self):
+        only = send("WPXY701").tobytes()
+        rest, text = transcribe.without_morse(only)
+        self.assertEqual((text, len(rest)), ("WPXY701", len(only)))
+        self.assertFalse(transcribe.has_voice(transcribe.without_tones(rest)))
+        before, listen = talk(2), transcribe.listen
+        self.addCleanup(setattr, transcribe, "listen", listen)
+        got = []
+        transcribe.listen = lambda program, model, pcm, prompt: got.append(pcm) or [["Copy", 100, .9]]
+        words, heard = transcribe.make("", "", transcribe.without_morse((send("WPXY701") + before).tobytes())[0], "")
+        self.assertTrue(heard)
+        self.assertLess(len(got[0]), len(only) // 2 + len(before) * 2, "the silence in front is left out")
+        self.assertGreater(words[0][1], 3000, "times still count from the start of the recording")
+        self.assertEqual(transcribe.make("", "", rest, "")[0], [])
+
+    def test_recordings_are_searched_and_made_up_words_removed(self):
+        def record(i, sound, words, kind="analog"):
+            with wave.open(os.path.join(core.REC, f"{i}.wav"), "wb") as f:
+                f.setnchannels(1), f.setsampwidth(2), f.setframerate(8000), f.writeframes(sound.tobytes())
+            core.q("INSERT INTO calls(id,uid,start,end,src,tgt,kind,proto,chan,wav,ms) VALUES(?,?,1,2,0,0,?,'Analog',1,?,5000)", i, f"m{i}", kind, f"{i}.wav")
+            core.q("INSERT INTO texts(call_id,at,text,words) VALUES(?,1,?,'[]')", i, words)
+        record(901, send("WPXY701"), "WPXY701, Pat and Sam, Sam and Pat"), record(902, talk(3), "Copy"), record(903, send("WPXY701") + talk(3), "Copy"), record(904, talk(1), "Copy", "group")
+
+        class Over(Exception):
+            pass
+
+        def stop(*a):
+            raise Over
+        real = transcribe.keyed
+        self.addCleanup(setattr, transcribe, "keyed", real)
+        transcribe.keyed = type("E", (), {"clear": lambda s: None, "wait": stop})()
+        with self.assertRaises(Over):
+            transcribe.look_for_morse()
+        rows = {r["id"]: (r["morse"], r["text"]) for r in core.q("SELECT id,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE id>900")}
+        self.assertEqual(rows, {901: ("WPXY701", ""), 902: ("", "Copy"), 903: ("WPXY701", "Copy"), 904: (None, "Copy")})
+        admin = {"admin": True, "perms": [], "channels": None, "tgs": None}
+        for f, want in (({"type": ["morse"]}, {901, 903}), ({"say": ["wpxy"]}, {901, 903}), ({"say": ["copy"]}, {902, 903, 904})):
+            w, args = server.call_filter(f, admin)
+            self.assertEqual({r["id"] for r in core.q(f"SELECT id FROM calls WHERE id>900 AND {w}", *args)}, want, f)
 
 
 if __name__ == "__main__":

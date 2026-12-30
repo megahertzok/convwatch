@@ -24,7 +24,7 @@
  & .primary,& #listen[aria-pressed=true]{border-color:transparent}
  & :is(input:not([type=checkbox],[type=range]),select,textarea){border-radius:4px}
  & thead th{font-size:12px;font-weight:500;text-transform:uppercase}
- & .tag{border-radius:3px}& dialog{box-shadow:0 24px 60px -20px oklch(10% .02 70/.6)}
+ & .tag,& .morse{border-radius:3px}& dialog{box-shadow:0 24px 60px -20px oklch(10% .02 70/.6)}
  & .swatches label,& #strip,& #toast,& .plan,& .big-meter,& .big-meter i,& .meter,& .meter i,& .ranks i,& .heat i,& .get,& #tl-body button{border-radius:3px}
  & tr:is(:hover,.now) td:is(:first-child,:last-child){border-radius:0}
  /* On the air, the whole panel turns blue and the name takes over. It is the one loud thing on the page. */
@@ -33,7 +33,7 @@
  & .channel:is(.on,.emerg){--text:#fff;--dim:#e6f1fc;--ok:#fff;--warn:#fff;--bad:#fff;--blue:#fff;--edge:oklch(100% 0 0/.32);--edge2:oklch(100% 0 0/.55);--s3:oklch(100% 0 0/.14);--bg:oklch(100% 0 0/.14);color:#fff;background:var(--core);border-color:transparent}
  & .channel.emerg{--dim:#fdecea;background:#b3261e}
  & .stat b{font-size:30px;font-weight:300;letter-spacing:-.02em}
- & #tl-body button{background:var(--tint);border-color:var(--core)}& #tl-body button.enc{background:var(--core);border-color:var(--tint)}& #tl-body button.emerg{background:var(--bad)}
+ & #tl-body button{background:var(--tint);border-color:var(--core)}& #tl-body button.enc{background:var(--core);border-color:var(--tint)}& #tl-body button.keyed{background:repeating-linear-gradient(90deg,var(--warn) 0 9px,color-mix(in oklch,var(--warn) 35%,var(--bg)) 0 12px,var(--warn) 0 15px,color-mix(in oklch,var(--warn) 35%,var(--bg)) 0 18px);border-color:var(--warn)}& #tl-body button.emerg{background:var(--bad)}
  & header{margin:0;width:100%;max-width:none;top:0;border-radius:0;border-width:0 0 1px;background:var(--s2);backdrop-filter:none;box-shadow:none;padding:8px 16px}
  & header nav a{border:0;border-radius:4px}& header nav a[aria-current],& .cats a[aria-current]{background:var(--core);color:#fff;border-color:transparent}
  & .brand{font-weight:500;font-size:18px}& .cats a{border-radius:4px}

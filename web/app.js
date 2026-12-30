@@ -174,8 +174,8 @@ function callRow(c) {
   const note = c.status != null ? c.detail.replace(/^Status(, )?/, '') : sig && c.emergency ? 'Button press, no voice' : c.detail;
   if (c.sig === 'tones') type.append(idButton('tones', toneId(c.tone), names.tones[toneId(c.tone)] || c.detail));
   else if (note) type.append(sig && !c.emergency && c.status == null ? el('span', {textContent: note}) : el('small', {textContent: note}));
-  if (c.text) type.append(quote(c));
-  const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), !c.src && srcType(c) === 'mdc' ? el('td', {textContent: 'No ID'}) : who(srcType(c), c.src, c.talker),
+  if (c.text || c.morse) type.append(quote(c));
+  const tr = el('tr', {className: c.id === playingId ? 'now' : ''}, el('td', {textContent: when(c.start)}), !c.src && srcType(c) === 'mdc' ? el('td', {textContent: c.morse ? 'Morse code' : 'No ID'}) : who(srcType(c), c.src, c.talker),
     srcType(c) === 'mdc' ? el('td', {textContent: c.kind === 'analog' ? toneName(c.tone) : ''}) : who(c.to_radio ? 'radio' : 'tg', c.tgt, c.nac != null ? 'NAC ' + hex(c.nac, 3) : c.cc != null ? 'Color code ' + c.cc : ''), type,
     el('td', {textContent: sig ? c.times > 1 ? 'Sent ' + c.times + ' times' : '' : secs(c.ms ?? (c.kind === 'data' || c.kind === 'control' ? null : (c.end - c.start) * 1000))}), act);
   tr.dataset.id = c.id; return tr;
@@ -263,7 +263,7 @@ async function play(c, queued, next) {
   follow = next || null;
   playingId = c.id; playingCall = c; $('#player').hidden = false;
   $('#pl-prev').hidden = !queued; $('#pl-next').hidden = !(queued || next && (next !== nextInTalkgroup || chain.checked)); $('#pl-from').hidden = !!queued;
-  $('#playing').textContent = (c.src ? label(srcType(c), c.src) : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
+  $('#playing').textContent = (c.src ? label(srcType(c), c.src) : c.morse ? 'Morse code' : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
   $('#pl-down').href = `api/audio/${c.id}?download`; guard(showWords)(c);
   const a = $('#audio'), u = await audioUrl(c.id); if (playingId !== c.id) return;
   a.src = u; a.defaultPlaybackRate = a.playbackRate = queued ? +$('#pb-speed').value : 1;
