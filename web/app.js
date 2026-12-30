@@ -90,7 +90,7 @@ function describe(c) {
   const a = c.kind === 'analog';
   return {main: a ? c.src ? [idButton('mdc', c.src)] : ['Analog call'] : [idButton('radio', c.src), ' to ', idButton(c.kind === 'private' ? 'radio' : 'tg', c.tgt)],
     sub: [c.slot ? 'Slot ' + c.slot : '', c.emergency ? 'EMERGENCY' : '', a ? toneName(c.tone) : c.kind === 'private' ? 'Private call' : 'Group call',
-      a ? '' : c.enc ? alg(c.alg) + (c.alg ? ', ' + keyName(c.kid) : '') + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)].filter(Boolean).join(', ')};
+      a ? '' : c.enc ? alg(c.alg) + (c.alg ? ', ' + keyName(c.kid) : '') + (c.have_key ? '' : ' (not loaded, audio muted)') : 'Clear', secs(c.ms)].filter(Boolean).join(', ') + (a && c.ms > 6e5 ? '. On without a break: a continuous broadcast, or interference. For interference, choose a fixed squelch level for this channel.' : '')};
 }
 const isPaused = c => c.paused === -1 || c.paused > Date.now() / 1000;
 const resume = async c => { await api('channels/pause', {id: c.id, minutes: 0}); await init(); toast(c.name + ' is back on'); };

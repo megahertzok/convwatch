@@ -87,7 +87,7 @@ async function drawRules(list, own, note, build) {
   const box = $(list); if (box.contains(document.activeElement) && box.dirty) return;
   box.dirty = false; const heard = await api('talkgroups');
   box.replaceChildren(...S.channels.map(c => {
-    const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = c.mode !== 'analog', f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
+    const w = {enc: '', unknown: false, text: false, tgs: {}, ...S.watch[c.id]}, voice = !['analog', 'am'].includes(c.mode), f = el('form', {className: 'card watch'}), rows = el('div', {className: 'tgrules'});
     const tick = (k, t) => { const i = el('input', {type: 'checkbox', checked: !!w[k]}); return [() => i.checked, el('label', {className: 'check'}, i, ' ' + t)]; };
     const three = v => { const s = el('select', {}, opt('', 'Same'), opt('1', 'Yes'), opt('0', 'No')); s.value = v == null ? '' : v ? '1' : '0'; return [() => s.value ? s.value === '1' : undefined, s]; };
     const encPick = (v, same) => { const s = el('select', {}, ...(same ? [opt('same', 'Same')] : []), ...encOptions()); v ??= same ? 'same' : ''; if (![...s.options].some(o => o.value === v)) s.append(opt(v, 'Must be encrypted with key ' + v.slice(4))); s.value = v; return [() => s.value === 'same' ? undefined : s.value, s]; };

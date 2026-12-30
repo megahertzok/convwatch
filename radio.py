@@ -79,7 +79,7 @@ def check(channels, receivers, accept):
         if not r:
             raise Bad(f"{c['name']} has no receiver. Choose one.")
         if r["source"] == "mmdvm" and c["mode"] != "p25":
-            raise Bad("An MMDVM board only works for P25 here. Use an RTL-SDR for DMR or analog.")
+            raise Bad("An MMDVM board only works for P25 here. Use an RTL-SDR for DMR, analog or AM.")
     boards = [r for r in receivers if r["source"] == "mmdvm"]
     if len(boards) > 1:
         raise Bad("Only one MMDVM board is supported.")
@@ -218,11 +218,11 @@ class Channel:
         else:
             source = f"rtl:{r['device']}:{s['frequency_mhz']:.6f}M:{r['gain']}:{r['ppm']}:48:0:1{':bias=on' if r['bias_tee'] else ''}"
         a = [DSD] + (["--iq-replay", test, "--iq-replay-rate", "realtime"] if test else ["-i", source])
-        if r["source"] == "rtl" and r["auto_ppm"] and not self.tuned:
+        if r["source"] == "rtl" and r["auto_ppm"] and not self.tuned and self.mode != "am":  # aircraft carriers are offset on purpose
             a.append("--auto-ppm")
         # Locked C4FM matters: with automatic modulation DSD-neo often misses the header that
         # starts a call after idle time, which mutes the start of an encrypted call.
-        a.append({"p25": "-f1", "dmr": "-fs", "both": "-ft", "analog": "-fA"}[self.mode])
+        a.append({"p25": "-f1", "dmr": "-fs", "both": "-ft", "analog": "-fA", "am": "-fM"}[self.mode])
         if self.mode in ("p25", "both"):
             a += {"c4fm": ["-mc"], "cqpsk": ["-mq"], "auto": []}[s["modulation"]]
             if s["nac"]:
@@ -236,15 +236,16 @@ class Channel:
                 a += ["--slot-allow", s["slot"]]
             if s["bp_key"]:
                 a += ["-b", s["bp_key"]]
-        if self.mode == "analog":
-            a += ["--squelch", s["squelch"] + (f"+{s['squelch_margin']}" if s["squelch_margin"] else ""),
-                  "--nfm-bandwidth-hz", {"wide": "16000", "narrow": "11000"}[s["analog_width"]],
+        if self.mode in ("analog", "am"):
+            am, wide = self.mode == "am", s["analog_width"] == "wide"
+            a += ["--squelch", str(s["squelch_level"]) if s["squelch"] == "level" else s["squelch"] + (f"+{s['squelch_margin']}" if s["squelch_margin"] else ""),
+                  *(("--am-bandwidth-hz", "10000" if wide else "6000") if am else ("--nfm-bandwidth-hz", "16000" if wide else "11000")),
                   "--analog-record-max-gap-ms", "1000"]
-            if s["tone"]:
+            if s["tone"] and not am:
                 a += ["--tone-allow", s["tone"]]
         a += ["-o", f"udp:127.0.0.1:{self.audio_port}", "-P", "-7", self.dir, "--wav-journal", self.journal,
               "--api", str(self.api_port), "--api-token-file", self.token]
-        if keys and self.mode != "analog":
+        if keys and self.mode not in ("analog", "am"):
             a += ["-K", P("keys.csv")]
         return a
 
@@ -1020,7 +1021,7 @@ def apply(restart_all=False):
 
 def keys_changed():
     for c in list(running.values()):
-        if c.mode != "analog":
+        if c.mode not in ("analog", "am"):
             c.restart()
 
 

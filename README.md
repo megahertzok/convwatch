@@ -1,6 +1,6 @@
 # ConvWatch
 
-ConvWatch monitors conventional P25, DMR and analog channels with a USB radio receiver, records every
+ConvWatch monitors conventional P25, DMR, analog FM and AM (aircraft) channels with a USB radio receiver, records every
 transmission, and shows who talked, when, and how in a web page. It runs on a Raspberry Pi or any small Linux computer.
 
 - Several channels at once from one dongle when they are close together, or by scanning when they are not
@@ -129,7 +129,7 @@ A virtual machine works only if you pass the USB receiver through to it.
 | Simulcast (LSM) systems | Yes, set modulation to CQPSK | No |
 | Setup | Plug it in | Plug it in. A GPIO hat also needs the serial port turned on in Settings |
 | Channels at once | Several | One |
-| Channel types | P25, DMR, analog FM | P25 only |
+| Channel types | P25, DMR, analog FM, AM | P25 only |
 
 An MMDVM board needs standard MMDVM firmware. ConvWatch only receives. It never sends the board anything to transmit.
 
@@ -194,6 +194,12 @@ computer has a limit. A Pi 4 should manage a handful, but nobody has measured wh
   to real radio traffic.
 - **Analog FM:** records each transmission with its PL (CTCSS) tone or DPL (DCS) code. Limit a channel to one if you need to. If the radios send MDC-1200, calls show the unit ID,
   and statuses and emergencies are logged. Quick Call II tone pairs are logged and can be named.
+- **AM, aircraft:** air traffic control and other AM voice. Enter the frequency as charts show it: 120.02 is saved as 120.025, and 8.33 kHz channel names
+  such as 118.010 become their real frequency. The squelch learns the background noise and opens 10 dB above it. A pilot and a controller who answer
+  each other within a second share one recording. There are no radio IDs or tones on AM, and "Correct frequency drift automatically" is not used, because
+  aircraft carriers are offset on purpose. Airport weather (ATIS, AWOS) never pauses, so it makes one endless recording.
+  If constant interference keeps the squelch open, choose the fixed squelch level, which analog FM has too. This was checked with a short
+  recording of real AM radio and with simulated aircraft, not yet with an antenna.
 - **P25 and analog**, **DMR and analog:** for a frequency that carries both. Each call is logged and recorded as what it was. Two decoders
   share the signal, and the analog one gets silence while the other hears digital, so digital calls are not recorded a second time as noise.
   Analog sound runs about 0.6 seconds behind because of that. It uses more of the processor than a plain channel. "Correct frequency drift

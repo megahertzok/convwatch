@@ -2,6 +2,13 @@
 
 Newest first. ConvWatch shows this list under Settings, Updates and backup.
 
+## 1.16 (2026-12-30)
+
+- New: channel type "AM, aircraft" for air traffic control and other AM voice. Short names such as 120.02 and 8.33 kHz channel names such as 118.010 become the real frequency. Checked with a short recording of real AM radio and simulated aircraft, not yet with an antenna.
+- New: a fixed squelch level for AM and analog FM channels, for places where constant interference keeps the automatic squelch open.
+- New: an analog or AM call that has been on for more than 10 minutes says on the Live page that it is a continuous broadcast or interference.
+- Changed: the squelch choice "Signal level" is now called "Automatic". It works as before.
+
 ## 1.15 (2026-12-30)
 
 - New: channel types "P25 and analog" and "DMR and analog", for a frequency that carries both. Each call is logged as what it was. Checked with replayed signals, not yet on the air.

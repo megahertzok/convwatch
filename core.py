@@ -55,7 +55,7 @@ DEFAULTS = {
 }
 CHANNEL = {"id": 0, "name": "", "frequency_mhz": None, "enabled": True, "paused": 0, "priority": False, "receiver": 1,
            "mode": "p25", "nac": "", "color_code": "", "slot": "both", "bp_key": "", "tone": "", "squelch": "auto",
-           "squelch_margin": 0, "analog_width": "wide", "modulation": "c4fm"}
+           "squelch_margin": 0, "squelch_level": -60, "analog_width": "wide", "modulation": "c4fm"}
 RECEIVER = {"id": 1, "source": "rtl", "device": "0", "gain": 0, "ppm": 0, "auto_ppm": False, "bias_tee": False,
             "modem_port": "", "modem_baud": 115200, "modem_offset": 0, "modem_level": 50, "modem_invert": False}
 MAX_CHANNELS, MAX_RECEIVERS = 12, 4
@@ -115,19 +115,33 @@ def clean_tone(text):
     raise Bad("Enter a PL tone such as 100.0, or a DPL code such as DPL 754.")
 
 
-MODES = ("p25", "dmr", "both", "p25a", "dmra", "analog")
+MODES = ("p25", "dmr", "both", "p25a", "dmra", "analog", "am")
 MIXED = {"p25a": "p25", "dmra": "dmr"}  # digital and analog on one frequency: the digital half of each
 
 
 def hears(c, kind):
-    """Whether a channel listens for this kind of traffic: p25, dmr or analog."""
+    """Whether a channel listens for this kind of traffic: p25, dmr, analog (FM, with tones and MDC) or am."""
     return kind in {"both": ("p25", "dmr"), "p25a": ("p25", "analog"), "dmra": ("dmr", "analog")}.get(c["mode"], (c["mode"],))
+
+
+def airband(mhz):
+    """The frequency behind what pilots and charts call a channel. 120.02 is short for 120.025, and 118.010 is a name for
+    118.00833, one of the three 8.33 kHz channels in a 25 kHz one. Anything else is taken as typed."""
+    khz = round(mhz * 1000)
+    if not (117.975 <= mhz < 137 or 225 <= mhz < 400) or abs(mhz * 1000 - khz) > .01:
+        return mhz
+    base, step = khz - khz % 25, khz % 25
+    if step == 20:
+        return (base + 25) / 1000
+    return round((base + {5: 0, 10: 25 / 3, 15: 50 / 3}[step]) / 1000, 6) if mhz < 137 and step in (5, 10, 15) else mhz
 
 
 def clean_channel(c):
     s = {**CHANNEL, **{k: v for k, v in c.items() if k in CHANNEL}}
     s["name"] = str(s["name"]).strip()[:60]
     s["frequency_mhz"] = round(number(s["frequency_mhz"], 24, 1766, "Frequency (MHz)"), 6)
+    if s["mode"] == "am":
+        s["frequency_mhz"] = airband(s["frequency_mhz"])
     s["name"] = s["name"] or f"{s['frequency_mhz']:.4f}"
     s["enabled"], s["priority"] = bool(s["enabled"]), bool(s["priority"])
     s["paused"] = number(s["paused"], -1, 2 ** 40, "Pause", int)  # -1 until resumed, else the time it ends
@@ -143,10 +157,13 @@ def clean_channel(c):
     if s["color_code"]:
         s["color_code"] = str(number(s["color_code"], 0, 15, "Color code", int))
     s["bp_key"] = "" if s["bp_key"] in (None, "") else str(number(str(s["bp_key"]).strip(), 1, 255, "Basic privacy key", int))
-    if s["slot"] not in ("both", "1", "2") or s["squelch"] not in ("auto", "noise") or \
+    if s["slot"] not in ("both", "1", "2") or s["squelch"] not in ("auto", "noise", "level") or \
             s["analog_width"] not in ("wide", "narrow"):
         raise Bad("Unknown channel option.")
     s["squelch_margin"] = number(s["squelch_margin"], 0, 30, "Squelch margin (dB)", int)
+    s["squelch_level"] = number(s["squelch_level"], -100, -5, "Squelch level (dB)", int)
+    if s["mode"] == "am" and s["squelch"] == "noise":
+        s["squelch"] = "auto"  # AM has no quieting to go by
     if 0 < s["squelch_margin"] < 3:
         raise Bad("Squelch margin must be 3 to 30 dB, or 0 for the default.")
     s["tone"] = clean_tone(s["tone"])

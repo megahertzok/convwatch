@@ -373,8 +373,8 @@
   </main>
   <dialog id="chan-dialog" class="big"><form autocomplete="off"><h2></h2>
     <div class="grid"><label>Name <input name="name" maxlength="60" placeholder="Fire Dispatch"></label>
-    <label>Repeater output (MHz) <input name="frequency_mhz" inputmode="decimal" placeholder="453.1250" required></label>
-    <label>Type <select name="mode"><option value="p25">P25</option><option value="dmr">DMR</option><option value="analog">Analog FM</option><option value="p25a">P25 and analog</option><option value="dmra">DMR and analog</option><option value="both">P25 and DMR</option></select></label>
+    <label><span class="freqname">Repeater output (MHz)</span> <input name="frequency_mhz" inputmode="decimal" placeholder="453.1250" required></label>
+    <label>Type <select name="mode"><option value="p25">P25</option><option value="dmr">DMR</option><option value="analog">Analog FM</option><option value="am">AM, aircraft</option><option value="p25a">P25 and analog</option><option value="dmra">DMR and analog</option><option value="both">P25 and DMR</option></select></label>
     <label>Receiver <select name="receiver"></select></label></div>
     <div class="grid" data-mode="p25 both p25a"><label class="check"><input name="nac_any" type="checkbox"> Decode any NAC (F7E)</label>
     <label id="nac-one">Only this NAC, hex <input name="nac" maxlength="5" placeholder="293"></label>
@@ -384,15 +384,20 @@
     <label>Basic privacy key, 1 to 255 (blank is none) <input name="bp_key" inputmode="numeric" maxlength="3" autocomplete="off"></label>
     <p class="hint">Basic privacy sends no key ID, so the wrong number plays as garble. Enhanced privacy (RC4), DES and AES-256 use the keys under Encryption keys.</p></div>
     <p class="hint" data-mode="p25a dmra">One channel that carries both. Each call is logged as what it was, and digital signals are kept out of the analog sound and recordings.</p>
+    <p class="hint" data-mode="am">For air traffic control and other AM voice. Enter the frequency as it is on the chart: 120.02 is saved as 120.025, and 8.33 kHz channel names such as 118.010 become their real frequency. Airport weather (ATIS, AWOS) never stops talking, so it makes one endless recording that uses up space.</p>
     <div class="grid" data-mode="analog p25a dmra"><label>Tone squelch <select name="tone_kind"><option value="">Any, hear everything</option><option value="pl">PL (CTCSS)</option><option value="dpl">DPL (DCS)</option></select></label>
     <label data-tone="pl">PL tone <select name="tone_pl"></select></label>
     <label data-tone="dpl">DPL code <select name="tone_dpl"></select></label>
     <label class="check" data-tone="dpl"><input name="tone_inv" type="checkbox"> Inverted code</label>
-    <p class="hint" data-tone="pl dpl">Only analog traffic with this tone is heard and recorded. Not sure of it? Choose Any, let someone key up, and the call log shows the tone it heard.<span data-tone="dpl"> Leave Inverted off unless your radio is programmed that way.</span></p>
+    <p class="hint" data-tone="pl dpl">Only analog traffic with this tone is heard and recorded. Not sure of it? Choose Any, let someone key up, and the call log shows the tone it heard.<span data-tone="dpl"> Leave Inverted off unless your radio is programmed that way.</span></p></div>
+    <div class="grid" data-mode="analog p25a dmra am">
     <label>Channel width <select name="analog_width"><option value="wide">Wide, 25 kHz</option><option value="narrow">Narrow, 12.5 kHz</option></select></label>
-    <label>Squelch <select name="squelch"><option value="auto">Signal level</option><option value="noise">Noise, like a radio</option></select></label>
-    <label>Squelch margin, dB (0 is default) <input name="squelch_margin" type="number" min="0" max="30"></label>
-    <p class="hint">Raise the margin if noise opens the squelch. Lower it if weak signals are missed. MDC-1200 IDs, statuses and emergencies and Quick Call II tones are decoded by themselves.</p></div>
+    <label>Squelch <select name="squelch"><option value="auto">Automatic</option><option value="noise">Noise, like a radio</option><option value="level">Fixed level</option></select></label>
+    <label data-squelch="auto">Squelch margin, dB (0 is default) <input name="squelch_margin" type="number" min="0" max="30"></label>
+    <label data-squelch="level">Opens at, dB <input name="squelch_level" type="number" min="-100" max="-5"></label>
+    <p class="hint" data-squelch="auto">The background noise is learned by itself. The margin is how far a signal has to stand out from it, 10 by default. Raise it if noise opens the squelch. Lower it if weak signals are missed.</p>
+    <p class="hint" data-squelch="level">Use this if constant interference keeps the automatic squelch open. Set a fixed gain on the receiver first. If you hear noise all the time, raise the level toward 0 in steps of 5, for example from -60 to -55. If transmissions are missed, lower it.</p>
+    <p class="hint" data-mode="analog p25a dmra">MDC-1200 IDs, statuses and emergencies and Quick Call II tones are decoded by themselves.</p></div>
     <label class="check"><input name="enabled" type="checkbox"> Monitor this channel</label>
     <label class="check"><input name="priority" type="checkbox"> Priority channel (only matters when a receiver has to scan)</label>
     <div class="planpreview" aria-live="polite"></div>

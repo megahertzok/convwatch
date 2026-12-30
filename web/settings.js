@@ -39,7 +39,7 @@ const item = (title, sub, look, ...buttons) => el('div', {className: 'item ' + l
 const button = (text, fn) => { const b = el('button', {type: 'button', textContent: text}); b.onclick = guard(async () => fn()); return b; };
 
 // ---- channels
-const MODES = {p25: 'P25', dmr: 'DMR', both: 'P25 and DMR', p25a: 'P25 and analog', dmra: 'DMR and analog', analog: 'Analog FM'}, HEARS = {both: ['p25', 'dmr'], p25a: ['p25', 'analog'], dmra: ['dmr', 'analog']}, hears = (c, kind) => (HEARS[c.mode] || [c.mode]).includes(kind);
+const MODES = {p25: 'P25', dmr: 'DMR', both: 'P25 and DMR', p25a: 'P25 and analog', dmra: 'DMR and analog', analog: 'Analog FM', am: 'AM, aircraft'}, HEARS = {both: ['p25', 'dmr'], p25a: ['p25', 'analog'], dmra: ['dmr', 'analog']}, hears = (c, kind) => (HEARS[c.mode] || [c.mode]).includes(kind);
 const recvName = r => r.source === 'mmdvm' ? 'MMDVM on ' + r.modem_port : 'RTL-SDR ' + (r.device.length > 2 ? 'serial ' : 'number ') + r.device;
 function settingsState() { if (me.admin && showing() === 'channels') drawChannelList(); }
 function drawChannelList() {
@@ -76,12 +76,16 @@ function editChannel(c) {
     await api('channels', {channel: value(), accept: !!plan?.ask}); toast('Channel saved');
   }, fresh ? null : async () => { if (!confirm(`Remove ${c.name}? Its recorded calls stay in the log.`)) return false; await api('channels/remove', {id: c.id}); });
   f.elements.receiver.replaceChildren(...S.receivers.map(r => el('option', {value: r.id, textContent: recvName(r)}))); f.elements.receiver.parentElement.hidden = S.receivers.length < 2;
-  const v = c || {name: '', frequency_mhz: '', enabled: true, priority: false, mode: 'p25', nac: '', color_code: '', slot: 'both', bp_key: '', tone: '', squelch: 'auto', squelch_margin: 0, analog_width: 'wide', modulation: 'c4fm', receiver: S.receivers[0].id};
+  const v = c || {name: '', frequency_mhz: '', enabled: true, priority: false, mode: 'p25', nac: '', color_code: '', slot: 'both', bp_key: '', tone: '', squelch: 'auto', squelch_margin: 0, squelch_level: -60, analog_width: 'wide', modulation: 'c4fm', receiver: S.receivers[0].id};
   const dpl = v.tone.match(/^D(\d{3})([NI])$/), pick = (sel, list, text) => f.elements[sel].replaceChildren(...list.map(t => el('option', {value: t, textContent: text(t)})));
   pick('tone_pl', last.tones.pl, t => t + ' Hz'); pick('tone_dpl', last.tones.dpl, t => t);
   fill(f, {...v, nac_any: !v.nac, tone_kind: dpl ? 'dpl' : v.tone ? 'pl' : '', tone_pl: v.tone && !dpl ? v.tone : '100.0', tone_dpl: dpl ? dpl[1] : '023', tone_inv: dpl?.[2] === 'I'});
   const value = () => { const o = read(f); if (o.nac_any) o.nac = ''; else if (hears(o, 'p25') && !o.nac.trim()) throw new Error('Enter the NAC to listen for, or turn on Decode any NAC.'); return {...o, tone: o.tone_kind === 'dpl' ? `D${o.tone_dpl}${o.tone_inv ? 'I' : 'N'}` : o.tone_kind === 'pl' ? o.tone_pl : '', receiver: +o.receiver, paused: c?.paused || 0, id: c?.id || 0}; };
-  const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); $('#nac-one').hidden = f.elements.nac_any.checked; f.querySelectorAll('[data-tone]').forEach(e => e.hidden = !e.dataset.tone.split(' ').includes(f.elements.tone_kind.value)); };
+  const shape = () => { f.querySelectorAll('[data-mode]').forEach(e => e.hidden = !e.dataset.mode.split(' ').includes(f.elements.mode.value)); const am = f.elements.mode.value === 'am', q = f.elements.squelch;
+    f.querySelector('.freqname').textContent = am ? 'Frequency (MHz)' : 'Repeater output (MHz)'; f.elements.frequency_mhz.placeholder = am ? '121.5' : '453.1250';
+    [...f.elements.analog_width.options].forEach((o, i) => o.textContent = (am ? ['Normal, 25 kHz spacing', 'Narrow, 8.33 kHz spacing'] : ['Wide, 25 kHz', 'Narrow, 12.5 kHz'])[i]);
+    q.options[1].hidden = q.options[1].disabled = am; if (am && q.value === 'noise') q.value = 'auto';
+    f.querySelectorAll('[data-squelch]').forEach(e => e.hidden = (e.dataset.squelch === 'level') !== (q.value === 'level')); $('#nac-one').hidden = f.elements.nac_any.checked; f.querySelectorAll('[data-tone]').forEach(e => e.hidden = !e.dataset.tone.split(' ').includes(f.elements.tone_kind.value)); };
   async function preview() {
     const box = f.querySelector('.planpreview'), kept = box.querySelector('[type=checkbox]')?.checked;
     if (!(parseFloat(f.elements.frequency_mhz.value) >= 24)) { plan = null; return box.replaceChildren(); }

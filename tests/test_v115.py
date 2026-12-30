@@ -36,7 +36,7 @@ def talk(seconds):
 class Modes(unittest.TestCase):
     def test_what_each_type_hears(self):
         got = {m: [k for k in ("p25", "dmr", "analog") if core.hears({"mode": m}, k)] for m in core.MODES}
-        self.assertEqual(got, {"p25": ["p25"], "dmr": ["dmr"], "both": ["p25", "dmr"], "p25a": ["p25", "analog"], "dmra": ["dmr", "analog"], "analog": ["analog"]})
+        self.assertEqual(got, {"p25": ["p25"], "dmr": ["dmr"], "both": ["p25", "dmr"], "p25a": ["p25", "analog"], "dmra": ["dmr", "analog"], "analog": ["analog"], "am": []})
         with self.assertRaises(core.Bad):
             core.clean_channel({"frequency_mhz": 453.1, "mode": "p25+analog"})
 
