@@ -1,0 +1,56 @@
+# Compiles native/clean, which turns down the noise in recordings on the ConvWatch computer itself, and puts it on a
+# release. The DeepFilterNet3 model is inside the program. ConvWatch only accepts files whose checksums are in noise.json.
+name: Noise cleanup
+on:
+  push:
+    paths: [".github/workflows/noise.yml", "native/clean/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  TAG: noise-1
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    steps:
+      - run: apt-get update -q && apt-get install -y -q git ca-certificates curl build-essential xz-utils python3
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+      - run: . "$HOME/.cargo/env" && cd native/clean && cargo build --release --locked -q 2> build.log || { tail -40 build.log; exit 1; }
+      - name: Try it
+        run: |
+          mkdir -p out/noise && cp native/clean/target/release/cwclean out/noise/ && ldd out/noise/cwclean
+          src=$(ls -d "$HOME"/.cargo/git/checkouts/deepfilternet-*/*/ | head -1); cp "$src"/LICENSE* out/noise/
+          python3 - <<'PY'
+          import array, random, subprocess, time
+          random.seed(1); x = array.array("h", (int(random.gauss(0, 1500)) for _ in range(8000 * 60))).tobytes()
+          t = time.time(); y = subprocess.run(["out/noise/cwclean", "18"], input=x, capture_output=True, check=True).stdout
+          power = lambda b: sum(v * v for v in array.array("h", b[16000:]))
+          print("60 s of noise took", round(time.time() - t, 2), "s, left", power(y) / power(x))
+          assert len(x) == len(y) and power(y) < power(x) / 4
+          PY
+        shell: bash
+      - run: tar -C out --owner=0 --group=0 --sort=name -cJf "convwatch-noise-$(uname -m).tar.xz" noise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: convwatch-noise-*.tar.xz
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir out && mv in/*/* out/ && cd out && sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "$TAG is already published. Raise TAG to publish a new one."; exit 0; fi
+          gh release create "$TAG" * --target "$GITHUB_SHA" --latest=false --title "Noise cleanup" \
+            --notes "native/clean compiled by GitHub, with DeepFilterNet3 (MIT or Apache 2.0, https://github.com/Rikorose/DeepFilterNet). ConvWatch downloads it when someone turns on noise cleanup."

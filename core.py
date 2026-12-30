@@ -412,7 +412,7 @@ CREATE TABLE IF NOT EXISTS texts(call_id INTEGER PRIMARY KEY, at INTEGER, text T
 """)
 for column in ("proto TEXT DEFAULT 'P25'", "slot INTEGER", "cc INTEGER", "tone TEXT",  # added after the first release
                "to_radio INTEGER DEFAULT 0", "sig TEXT", "status INTEGER", "times INTEGER DEFAULT 1", "lat REAL", "lon REAL", "chan INTEGER DEFAULT 1",
-               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL", "morse TEXT"):
+               "flags TEXT DEFAULT ''", "keep INTEGER DEFAULT 0", "errs REAL", "morse TEXT", "clean INTEGER"):
     if column.split()[0] in {r["name"] for r in db.execute("PRAGMA table_info(calls)")}:
         continue
     db.execute("ALTER TABLE calls ADD COLUMN " + column)
@@ -473,6 +473,18 @@ def rec_path(name):
         return None
     p = os.path.join(REC, name)
     return p if os.path.isfile(p) else None
+
+
+def clean_path(name):
+    """Where the copy with the noise turned down goes, for a name that rec_path accepted. It may not exist."""
+    return os.path.join(P("clean"), name)
+
+
+def drop_clean(name):
+    try:
+        os.remove(clean_path(name))
+    except FileNotFoundError:
+        pass
 
 
 def plain_audio(path):

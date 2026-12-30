@@ -52,7 +52,7 @@ $('#tl-body').onclick = guard(async e => {
   if (i >= 0) return start(i);  // an empty spot plays whatever came next
 });
 $('#pb-zoom').oninput = drawTimeline; window.addEventListener('resize', () => { if (page === 'playback') drawTimeline(); });
-const MOST = 500, bundle = list => 'api/conversation?ids=' + list.slice(0, MOST).map(c => c.id).join(',');
+const MOST = 500, bundle = list => 'api/conversation?ids=' + list.slice(0, MOST).map(c => c.id).join(',') + (wantClean ? '&clean' : '');
 function drawReel() {
   const all = $('#pb-all'); all.hidden = !reel.length || reel.length > MOST; all.href = bundle(reel); all.title = 'Everything shown here as one audio file';
   const out = [];
@@ -70,7 +70,7 @@ function drawReel() {
   $('#pb-list').replaceChildren(...out.reverse());  // newest conversation on top, each one read downward
   $('#pb-empty').hidden = reel.length > 0; $('#pb-empty').textContent = 'No recordings in this time range. Try a longer one.'; markQueue();
 }
-async function start(i, stop) { if (!reel[i]) return; clearTimeout(waitTimer); queue = {at: i, stop}; const c = reel[i]; if (reel[i + 1]) audioUrl(c.id).then(() => audioUrl(reel[i + 1].id)).catch(() => {}); await play(c, true); show(); }
+async function start(i, stop) { if (!reel[i]) return; clearTimeout(waitTimer); queue = {at: i, stop}; const c = reel[i]; if (reel[i + 1]) audioUrl(c).then(() => audioUrl(reel[i + 1])).catch(() => {}); await play(c, true); show(); }
 function stopQueue() { clearTimeout(waitTimer); queue = null; markQueue(); }
 function step(n) {
   if (!queue) return;

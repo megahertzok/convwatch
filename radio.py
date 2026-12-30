@@ -4,7 +4,7 @@ A channel that is both digital and analog has two decoders, and a Splitter that 
 """
 import array, collections, json, os, re, secrets, select, socket, subprocess, threading, time
 
-import alerts, hardware, mmdvm, pager, signaling, transcribe
+import alerts, hardware, mmdvm, noise, pager, signaling, transcribe
 from core import DATA, MIXED, P, REC, Bad, audio, db, have_key, keys, live, lock, log, settings, write_private
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -574,6 +574,7 @@ class Channel:
                     del waiting[i]
                     alerts.check_call(uid)
                     transcribe.recorded(uid)
+                    noise.wake.set()
                     live.send({"t": "calls"})
             if not waiting and saved != offset:
                 write_private(self.mark, str(offset))

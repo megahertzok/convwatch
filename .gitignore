@@ -13,3 +13,4 @@ codes.json
 enroll.json
 journal*
 *.token
+native/clean/target/

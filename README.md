@@ -14,6 +14,7 @@ transmission, and shows who talked, when, and how in a web page. It runs on a Ra
 - Maps transmissions from radios that send GPS
 - Optional transcripts made on your own computer, searchable, that light up word by word during playback
 - Completely optional recaps by Claude. Does nothing until you set it up with your own API key, and has a spending limit
+- Optional noise cleanup for recordings of AM and analog channels, done on your own computer
 - Encryption watchdog, unknown radio flags and keywords
 - Incidents: group calls with notes, and export them as one file
 - Encrypted backup, and an audit log of who changed what
@@ -368,6 +369,22 @@ sent, and it can miss.
 Recaps show on the Playback and Reports pages, and can go to the same places as alerts. They come from imperfect transcripts, so the
 recording is what counts. **Length** decides how much is written: to fit the conversation, short, medium or detailed. The API key is stored on your computer, never shown again, and included in encrypted backups.
 
+## Noise cleanup
+
+Off until you tick a channel under Settings, Noise cleanup. Each new recording of that channel then gets a second copy with the hiss
+turned down. It is meant for AM and weak analog channels. Digital voice has no hiss to take away, so P25 and DMR calls are left alone.
+
+- **It runs on this computer.** The filter is [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet). It is downloaded once
+  (about 10 MB) and then needs no internet. No audio leaves the computer. It works at the lowest priority, so radio decoding wins.
+- **The original is always kept.** While a cleaned recording plays, the **Cleaned** button in the player switches to the original and back. Both are
+  deleted together.
+- **It takes away 18 dB at most.** At full strength it also erased weak voices in recordings from a real tower channel. Very weak voices
+  can still get harder to make out, so compare with the original.
+- **Listen live, transcripts, paging tones and Morse code use the original.** In tests on noisy AM, cleaning did not make transcripts
+  reliably better.
+- A PC needs about 0.1 seconds for each second of audio. A Raspberry Pi needs more, and that has not been measured yet. The settings page shows
+  how fast your computer is and how much is waiting.
+
 ## Watch rules and alerts
 
 Settings, Watch has one part per rule. Tick the channels it should count for, and save the whole page at once. Any talkgroup can
@@ -532,7 +549,7 @@ Decoding is done by [DSD-neo](https://github.com/arancormonk/dsd-neo) (GPL-3.0),
 whose checksums are in this repository. To compile it yourself anyway, run `sudo CONVWATCH_COMPILE=1 convwatch/install.sh`.
 DSD-neo's own notes list parts with unclear or noncommercial licenses, so do not use this commercially without checking them.
 
-Transcripts use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models (both MIT). RTL-SDR
+Noise cleanup uses [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) (MIT or Apache 2.0). Transcripts use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models (both MIT). RTL-SDR
 support comes from [rtl-sdr](https://github.com/osmocom/rtl-sdr). Maps use [Leaflet](https://leafletjs.com) and
 [OpenStreetMap](https://www.openstreetmap.org/copyright).
 The optional new look uses the [Roboto](https://github.com/googlefonts/roboto-classic) font (SIL Open Font License, `web/fonts/LICENSE`).
@@ -550,7 +567,7 @@ sensible choices and there is no malice here, but review it yourself before you 
 **Your audio stays yours.** Nothing here copies, uploads or shares your audio, keys, logs or locations with any public
 service, archive or feed. There is no telemetry and no account. ConvWatch contacts the internet only to install and update
 itself, to load map images in your browser, and for things you choose to turn on: alerts (text only), the one-time speech
-model download, Claude recaps (transcripts only, off by default), and the Cloudflare tunnel. If you set up a computer of
+model download, the noise filter's download, Claude recaps (transcripts only, off by default), and the Cloudflare tunnel. If you set up a computer of
 your own to write transcripts, audio goes to it over your own network. We are not the
 government. We like small government and personal privacy, and this is built that way.
 

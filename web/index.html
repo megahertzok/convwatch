@@ -213,6 +213,13 @@
             <textarea id="hp-code" rows="4" readonly spellcheck="false" aria-label="Pairing code"></textarea><button type="button" id="hp-copy">Copy</button></div>
           <div class="row"><button type="button" id="hp-pair">Get a pairing code</button><button type="button" id="hp-forget">Disconnect</button></div></div>
       </section>
+      <section data-cat="noise" data-title="Noise cleanup" data-icon="sound" data-admin hidden>
+        <form id="f-noise" class="card board"><div class="lead"><h2>Noise cleanup</h2><p>Turns down the hiss behind voices in recordings, with an AI filter that runs on this computer. Audio is never sent out. The original recording is always kept, and the player can switch between the two.</p></div>
+          <p class="hint nochan" hidden>Add an analog or AM channel under <a href="#settings/channels">Channels</a> first. Digital voice has no hiss to take away.</p>
+          <div class="fn"><div class="about"><h3>Clean up recordings</h3><p class="hint">For AM and weak analog channels. Very weak voices can get harder to make out, so compare with the original. Listen live and transcripts use the original.</p></div><div class="picks-ch" data-fn="clean"></div></div>
+          <p id="noise-now" class="hint" role="status" hidden></p>
+          <div class="savebar"><p class="err" role="alert"></p><span class="unsaved" role="status"></span><button type="button" class="undo" hidden>Undo changes</button><button class="primary">Save</button></div></form>
+      </section>
       <section data-cat="tones" data-title="Paging tones (QCII)" data-icon="pager" data-admin hidden>
         <div class="card"><div class="head"><h2>Paging tones</h2><button type="button" class="primary" id="addtone">Add a tone pair</button></div>
           <p>Fire and EMS pagers open on two tones in a row, called Quick Call II or two-tone paging. ConvWatch listens for them on analog and P25 channels by itself. Name a pair here, and choose who gets a message when it is heard.</p>
@@ -501,7 +508,7 @@
   <dialog id="name-dialog"><form method="dialog"><h2 id="name-title"></h2>
     <label>Name <input name="name" maxlength="60" autocomplete="off"></label><p class="err" role="alert"></p>
     <div class="row"><button class="primary" value="save">Save</button><button type="button" id="name-calls">Show calls</button><button type="button" id="name-cancel">Cancel</button></div></form></dialog>
-  <div id="player" class="player" hidden><div id="pl-morse" hidden></div><div id="lyrics" tabindex="0" aria-label="What was said" hidden></div><button id="pl-prev" aria-label="Previous transmission" hidden><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button><button id="pl-next" aria-label="Next transmission" hidden><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button><span id="playing"></span><audio id="audio" controls></audio><a id="pl-down" class="btn" download aria-label="Download this recording" title="Download"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></a><button id="pl-text" class="text" hidden>Transcribe</button><button id="pl-inc" class="text" data-need="incidents">Add to incident</button><button id="pl-from" class="text">Play on from here</button><button id="closeplayer" aria-label="Close player"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="player" class="player" hidden><div id="pl-morse" hidden></div><div id="lyrics" tabindex="0" aria-label="What was said" hidden></div><button id="pl-prev" aria-label="Previous transmission" hidden><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button><button id="pl-next" aria-label="Next transmission" hidden><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button><span id="playing"></span><audio id="audio" controls></audio><button id="pl-clean" class="text" hidden></button><a id="pl-down" class="btn" download aria-label="Download this recording" title="Download"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></a><button id="pl-text" class="text" hidden>Transcribe</button><button id="pl-inc" class="text" data-need="incidents">Add to incident</button><button id="pl-from" class="text">Play on from here</button><button id="closeplayer" aria-label="Close player"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="toast" role="status"></div>
 </div>
 <script src="leaflet.js"></script>

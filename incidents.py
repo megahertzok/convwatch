@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS incident_calls ON incident_items(call_id);""")
 
 MOST = 1000
 HELD = "id IN (SELECT call_id FROM incident_items WHERE call_id IS NOT NULL)"  # cleanup leaves these alone
-COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+COLS = "id,start,ms,src,tgt,kind,to_radio,emergency,enc,alg,kid,proto,slot,tone,talker,chan,flags,keep,wav IS NOT NULL AS has_audio,clean=1 AS cleaned,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
 
 
 def find(i):

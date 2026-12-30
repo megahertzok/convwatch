@@ -237,7 +237,10 @@ async function loadStats() {
 }
 // One player for everything. With a queue (the Playback page) it moves on by itself.
 const blobs = new Map();
-function audioUrl(id) {  // fetched ahead so the next transmission starts at once
+let wantClean = true; try { wantClean = localStorage.getItem('original') !== '1'; } catch {}  // where a cleaned copy exists
+const cleanNow = c => !!c.cleaned && wantClean;
+function audioUrl(c) {  // fetched ahead so the next transmission starts at once
+  const id = c.id + (cleanNow(c) ? '?clean' : '');
   if (!blobs.has(id)) {
     const got = fetch('api/audio/' + id).then(async r => { if (!r.ok) throw new Error('That recording is gone.'); return URL.createObjectURL(await r.blob()); });
     got.catch(() => blobs.delete(id)); blobs.set(id, got);
@@ -264,12 +267,20 @@ async function play(c, queued, next) {
   playingId = c.id; playingCall = c; $('#player').hidden = false;
   $('#pl-prev').hidden = !queued; $('#pl-next').hidden = !(queued || next && (next !== nextInTalkgroup || chain.checked)); $('#pl-from').hidden = !!queued;
   $('#playing').textContent = (c.src ? label(srcType(c), c.src) : c.morse ? 'Morse code' : 'Analog call') + (c.tgt ? ' to ' + label(c.to_radio ? 'radio' : 'tg', c.tgt) : '') + ', ' + when(c.start);
-  $('#pl-down').href = `api/audio/${c.id}?download`; guard(showWords)(c);
-  const a = $('#audio'), u = await audioUrl(c.id); if (playingId !== c.id) return;
+  drawClean(c); guard(showWords)(c);
+  const a = $('#audio'), u = await audioUrl(c); if (playingId !== c.id) return;
   a.src = u; a.defaultPlaybackRate = a.playbackRate = queued ? +$('#pb-speed').value : 1;
   await a.play().catch(e => { if (e.name === 'NotAllowedError') toast('Press play to start. The browser did not let it start by itself.'); });
   mark();
 }
+function drawClean(c) {
+  const b = $('#pl-clean'), on = cleanNow(c); b.hidden = !c.cleaned; b.textContent = on ? 'Cleaned' : 'Original'; b.classList.toggle('lit', on); b.title = on ? 'Playing with the noise turned down. Select to hear the original.' : 'Playing the original. Select to turn the noise down.';
+  $('#pl-down').href = `api/audio/${c.id}?download${on ? '&clean' : ''}`;
+}
+$('#pl-clean').onclick = guard(async () => {  // same moment, other copy
+  const c = playingCall, a = $('#audio'), at = a.currentTime, on = !a.paused, speed = a.playbackRate; wantClean = !wantClean; try { localStorage.setItem('original', wantClean ? '0' : '1'); } catch {}
+  drawClean(c); const u = await audioUrl(c); if (playingCall !== c) return; a.src = u; a.defaultPlaybackRate = a.playbackRate = speed; a.currentTime = at; if (on) await a.play(); mark();
+});
 function mark() {
   const on = !$('#audio').paused;
   document.querySelectorAll('#calls tr').forEach(r => { const mine = +r.dataset.id === playingId; r.classList.toggle('now', mine); r.querySelector('.play:not(.pin)')?.setAttribute('aria-pressed', mine && on); });

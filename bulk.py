@@ -2,7 +2,7 @@
 import csv, io, os, re, time, zipfile
 
 import incidents, users
-from core import NAME_TYPES, Bad, db, lock, names, q, rec_path, settings
+from core import NAME_TYPES, Bad, db, drop_clean, lock, names, q, rec_path, settings
 
 HELD = f"(keep OR {incidents.HELD})"  # starred or part of an incident: only a person who opens that one call can delete it
 
@@ -78,6 +78,7 @@ def delete(f, role, log=False):
         for r in rows:
             if path := rec_path(r["wav"]):
                 os.remove(path)
+                drop_clean(r["wav"])
                 gone["recordings"] += 1
     return gone
 

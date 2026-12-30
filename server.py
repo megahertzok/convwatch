@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import queue
 
-import alerts, audit, backup, bulk, core, hardware, health, incidents, mmdvm, mqtt, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
-from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_receiver, clean_settings, db, import_keys, key_list, keys, live,
+import alerts, audit, backup, bulk, core, hardware, health, incidents, mmdvm, mqtt, noise, offload, passkeys, radio, recaps, reports, signaling, transcribe, users
+from core import (NAME_TYPES, REC, Bad, P, add_key, audio, clean_channel, clean_path, clean_receiver, clean_settings, db, drop_clean, import_keys, key_list, keys, live,
                   lock, log, names, number, plain_audio, q, read_json, rec_path, save_keys, settings, store_settings, write_private)
 
 APP = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +37,14 @@ def remove_wav(name):
     p = rec_path(name)
     if p:
         os.remove(p)
+        drop_clean(name)
+
+
+def clean_size(name):
+    try:
+        return os.path.getsize(clean_path(name))
+    except OSError:
+        return 0
 
 
 tidy = threading.Event()
@@ -66,6 +74,7 @@ def cleanup_loop():
                 q("DELETE FROM recaps WHERE end<?", now - settings["log_days"] * 86400)
             files = sorted((e.stat().st_mtime, e.stat().st_size, os.path.relpath(e.path, REC)) for e in recordings()
                            if e.name.endswith(".wav") and not e.name.startswith("TEMP_"))
+            files = [(at, size + clean_size(name), name) for at, size, name in files]
             total, limit = sum(f[1] for f in files), settings["max_gb"] * 1e9
             free = shutil.disk_usage(REC).free
             for _, size, name in files:
@@ -210,7 +219,7 @@ def ask_admin(action):
 
 # ---------------------------------------------------------------- web
 CALL_COLS = "id,start,end,src,tgt,kind,emergency,enc,alg,kid,nac,cc,slot,tone,proto,freq,talker,detail,wav IS NOT NULL AS has_audio,ms," \
-            "to_radio,sig,status,times,lat,lon,chan,flags,keep,morse,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
+            "to_radio,sig,status,times,lat,lon,chan,flags,keep,morse,clean=1 AS cleaned,(SELECT text FROM texts WHERE call_id=calls.id) AS text"
 # A finished call that nothing could be made of: encrypted without its key, or no ID and no audio. "ms" stays set after audio expires.
 UNDECODED = "(kind NOT IN ('signal','data','control') AND ms IS NULL AND (enc OR (NOT src AND NOT tgt)))"
 
@@ -413,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
     # path: (what the role needs, method). None is anyone signed in; "admin" is the Administrator role.
     GET = {"/api/init": (None, "init"), "/api/calls": (None, "calls"), "/api/stats": (None, "stats"), "/api/radios": (None, "radios"),
            "/api/talkgroups": (None, "talkgroups"), "/api/live": (None, "events"), "/api/calls.csv": ("export", "export"),
-           "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcripts": ("recordings", "transcript_status"),
+           "/api/noise": ("admin", "noise_state"), "/api/names.csv": ("names", "names_csv"), "/api/locations": ("locations", "locations"), "/api/timeline": ("recordings", "timeline"), "/api/conversation": ("recordings", "conversation"), "/api/words": ("recordings", "words"), "/api/report": (None, "report"), "/api/next": ("recordings", "next_call"), "/api/recaps": ("recordings", "recap_list"), "/api/computer": ("admin", "computer"), "/api/transcripts": ("recordings", "transcript_status"),
            "/api/incidents": ("incidents", "incident_list"), "/api/incident": ("incidents", "incident"), "/api/incident.zip": ("incidents", "incident_zip"),
            "/api/audit": ("admin", "audit_rows"), "/api/audit.csv": ("admin", "audit_csv"), "/api/listen": ("live", "listen"),
            "/api/signals": ("expert", "signals"), "/api/signals/dmr": ("expert", "signal_sources"), "/api/signals.csv": ("expert", "signals_csv"), "/api/log": ("admin", "decoder_log"), "/api/notes": ("admin", "notes"),
@@ -467,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.who():
                 return self.reply({"error": "Sign in first."}, code=401)
             if u.path.startswith("/api/audio/"):
-                return self.allowed("recordings") and self.wav(u.path.rsplit("/", 1)[1], "download" in a)
+                return self.allowed("recordings") and self.wav(u.path.rsplit("/", 1)[1], "download" in a, "clean" in a)
             need, name = self.GET.get(u.path, (None, None))
             if not name:
                 return self.reply({"error": "Not found."}, code=404)
@@ -587,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
                      users=[{**{k: u.get(k) for k in ("id", "name", "role", "off", "added", "seen", "how")}, "password": bool(u["hash"])}
                             for u in people.users],
                      alerts=alerts.shown(), alert_kinds={k: [v[0], [[f, t, hide] for f, t, hide, _ in v[1]]] for k, v in alerts.KINDS.items()}, alert_events=alerts.EVENTS,
-                     speech=transcribe.info(), claude=recaps.shown(), mqtt=mqtt.shown(), helper=offload.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
+                     speech=transcribe.info(), noise=noise.info(), claude=recaps.shown(), mqtt=mqtt.shown(), helper=offload.shown(), low=list(health.low), backup=read_json(P("backup.json"), {}).get("made"), plan=radio.describe(settings["channels"], settings["receivers"]))
         self.reply(d)
 
     def calls(self, a):
@@ -601,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
         """Recorded transmissions in the order they happened."""
         lo, hi = (a.get(k, ["0"])[0] for k in ("from", "to"))
         w, args = call_filter({k: v for k, v in a.items() if k in ("radio", "tg", "chan", "say")}, self.role)
-        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,morse,
+        rows = q(f"""SELECT id,start,ms,src,tgt,kind,to_radio,emergency,enc,kid,proto,slot,tone,talker,chan,flags,keep,morse,clean=1 AS cleaned,
             (SELECT text FROM texts WHERE call_id=calls.id) AS text FROM calls WHERE wav IS NOT NULL
             AND start>=? AND start<? AND {w} ORDER BY start DESC,id DESC LIMIT 3000""",
                  int(lo) if lo.isdigit() else 0, int(hi) if hi.isdigit() and int(hi) else 2 ** 40, *args)
@@ -709,6 +718,8 @@ class Handler(BaseHTTPRequestHandler):
                 first = True
                 for r in rows:
                     path = rec_path(r["wav"])
+                    if path and "clean" in a and os.path.isfile(clean_path(r["wav"])):
+                        path = clean_path(r["wav"])
                     pcm = plain_audio(path) if path else b""
                     if pcm:
                         out.writeframes(pcm if first else bytes(6400) + pcm)
@@ -956,12 +967,14 @@ class Handler(BaseHTTPRequestHandler):
                         r["wav"] or "", safe(r["detail"] or ""), r["status"], r["lat"], r["lon"], safe(chans.get(r["chan"], "")), r["flags"], r["keep"], safe(r.get("text") or ""), safe(r.get("morse") or "")])
         self.reply(out.getvalue().encode(), "text/csv", headers=[("Content-Disposition", "attachment; filename=calls.csv")])
 
-    def wav(self, cid, download):
+    def wav(self, cid, download, clean=False):
         w, args = users.visible(self.role)
         r = q(f"SELECT wav,src,tgt,to_radio,start,proto FROM calls WHERE id=? AND {w}", int(cid), *args) if cid.isdigit() and len(cid) < 16 else []
         path = rec_path(r[0]["wav"]) if r else None
         if not path:
             return self.reply({"error": "No recording for that call."}, code=404)
+        if clean and os.path.isfile(clean_path(r[0]["wav"])):
+            path = clean_path(r[0]["wav"])
         data = open(path, "rb").read()
         h = [("Accept-Ranges", "bytes")]
         if download:
@@ -1431,7 +1444,11 @@ class Handler(BaseHTTPRequestHandler):
             store_settings({**more, "watch": {**{k: v for k, v in settings["watch"].items() if k in chans},
                                               **{k: alerts.clean_watch(r) for k, r in rules.items() if k in chans}}})
         transcribe.again()
+        noise.again()
         self.reply(settings)
+
+    def noise_state(self, _):
+        self.reply(noise.info())
 
     def tone_save(self, b):
         self.reply({"key": alerts.save_tone(b)})
@@ -1644,7 +1661,7 @@ def main():
     alerts.start(radio.trouble, radio.active)
     reports.start(UNDECODED)
     mqtt.start(radio.status, radio.trouble, radio.active, radio.alarms)
-    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, recaps.loop, health.loop):
+    for fn in (radio.apply, radio.pause_loop, cleanup_loop, transcribe.loop, transcribe.look_for_morse, noise.loop, recaps.loop, health.loop):
         threading.Thread(target=fn, daemon=True).start()
 
     def quit_(*_):

@@ -14,7 +14,7 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit(at);""")
 LABELS = {"public_host": "public address", "department": "department name", "accent": "color", "color": "custom color", "tint": "background tint", "length": "recap length", "audio_days": "days to keep audio", "max_gb": "storage limit (GB)",
           "log_days": "days to keep the call log", "signal_days": "days to keep the signaling log", "auto_update": "nightly updates", "frequency_mhz": "frequency",
           "squelch_level": "squelch level (dB)", "nac": "NAC", "bp_key": "basic privacy key number", "tgs": "talkgroups", "perms": "permissions", "ppm": "PPM", "enc": "encryption rule", "text": "transcripts", "recap": "recaps", "budget": "monthly limit ($)", "extra": "added instructions", "codes": "radio codes", "encrypted": "include encrypted calls",
-          "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "skip": "leave radio IDs off the list", "quiet": "hours of silence", "named_tones": "only named tones", "tone_words": "words after tones", "days": "days", "from": "from hour", "to": "to hour", "chans": "channels", "on": "turned on"}
+          "unknown": "flag unknown radios", "keywords": "keywords", "speech_words": "words to expect", "short": "leave out names", "skip": "leave radio IDs off the list", "quiet": "hours of silence", "clean": "noise cleanup", "named_tones": "only named tones", "tone_words": "words after tones", "days": "days", "from": "from hour", "to": "to hour", "chans": "channels", "on": "turned on"}
 HIDDEN = {"next_channel", "scan_ok"}
 
 

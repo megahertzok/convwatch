@@ -452,7 +452,7 @@ def telegram_chats(token, pid=None):
 
 
 # ---------------------------------------------------------------- what each channel and talkgroup should do
-WATCH = {"enc": "", "unknown": False, "text": False, "recap": False, "skip": False, "quiet": 0}
+WATCH = {"enc": "", "unknown": False, "text": False, "recap": False, "skip": False, "quiet": 0, "clean": False}
 
 
 def rule(chan, tgt=None):
@@ -483,9 +483,10 @@ def clean_watch(b):
                 if not re.fullmatch(r"|enc|clear|kid:[0-9A-F]{4}", str(r[k])):
                     raise Bad("Unknown encryption rule.")
                 out[k] = str(r[k])
+            elif k in ("quiet", "clean") and part:
+                continue  # for a whole channel only
             elif k == "quiet":
-                if not part:  # silence is judged for a whole channel
-                    out[k] = round(number(r[k] or 0, 0, 720, "Hours of silence"), 2)
+                out[k] = round(number(r[k] or 0, 0, 720, "Hours of silence"), 2)
             else:
                 out[k] = bool(r[k])
         return out

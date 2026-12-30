@@ -92,10 +92,10 @@ const FNS = {
   enc: {on: voiceOf, tg: 'Encryption', detail: (c, v) => { const s = el('select', {ariaLabel: `${c.name}: calls must be`}, ...encOptions(v)); s.value = v || 'enc'; return [s, () => s.value, s]; }, off: ''},
   unknown: {on: c => c.mode !== 'am', tg: 'Flag unknown radios'}, skip: {on: c => c.mode !== 'am', tg: 'Keep IDs off the list'},
   quiet: {on: () => true, detail: (c, v) => { const i = el('input', {type: 'number', min: 0.25, max: 720, step: 0.25, required: true, value: v || 4, ariaLabel: `${c.name}: hours of silence`}); return [el('span', {className: 'hours'}, 'after', i, 'hours'), () => +i.value, i]; }, off: 0},
-  text: {on: () => true, tg: 'Transcripts'}, recap: {on: () => true, tg: 'Recap with Claude'}};
+  clean: {on: c => ['analog', 'am', 'p25a', 'dmra'].includes(c.mode)}, text: {on: () => true, tg: 'Transcripts'}, recap: {on: () => true, tg: 'Recap with Claude'}};
 // Watch and Transcripts are two pages over one set of rules. Each one changes only its own fields and leaves the rest of a rule as it is.
 function board(sel, {fns, extra, live, done}) {
-  const f = $(sel), more = el('button', {type: 'button', textContent: 'Add an exception'}), excs = f.querySelector('.excs'); let get = {}, was = '', heard = [], own = [];
+  const f = $(sel), more = el('button', {type: 'button', textContent: 'Add an exception'}), excs = f.querySelector('.excs') || el('div'); let get = {}, was = '', heard = [], own = [];
   function drawFn(k) {
     const box = f.querySelector(`[data-fn=${k}]`), fn = FNS[k], chans = S.channels.filter(fn.on), all = box.parentElement.querySelector('.all') || el('button', {type: 'button', className: 'all'}), ticks = [];
     box.parentElement.hidden = !own.includes(k) || !chans.length; get[k] = {};
@@ -133,11 +133,11 @@ function board(sel, {fns, extra, live, done}) {
     if (f.dirty && !force) return; // what someone is still editing stays put
     heard = await api('talkgroups'); if (f.dirty && !force) return;
     own = fns(); get = {}; for (const k of f.querySelectorAll('[data-fn]')) drawFn(k.dataset.fn);
-    f.querySelector('.nochan').hidden = S.channels.length > 0; f.querySelector('.diff').hidden = !S.channels.some(voiceOf);
+    f.querySelector('.nochan').hidden = S.channels.some(c => own.some(k => FNS[k].on(c))); const diff = f.querySelector('.diff'); if (diff) diff.hidden = !S.channels.some(voiceOf);
     excs.replaceChildren(...S.channels.filter(voiceOf).flatMap(c => Object.entries(S.watch[c.id]?.tgs || {}).flatMap(([id, r]) => own.filter(k => k in r && FNS[k].tg).map(k => exception(c.id, id, k, r[k])))));
     extra.fill(f); was = state(); changed();
   }
-  excs.after(more); more.onclick = () => { const e = exception(); excs.append(e); e.querySelector('select').focus(); changed(); };
+  if (excs.parentElement) excs.after(more); more.onclick = () => { const e = exception(); excs.append(e); e.querySelector('select').focus(); changed(); };
   f.addEventListener('input', changed); f.addEventListener('change', changed); f.querySelector('.undo').onclick = guard(() => draw(true));
   onForm(sel, async () => {
     const rules = {}, seen = new Set();
@@ -158,6 +158,15 @@ function board(sel, {fns, extra, live, done}) {
 }
 const drawWatch = board('#f-watch', {fns: () => ['enc', 'unknown', 'skip', 'quiet'], done: 'Watch settings saved',
   extra: {fill: f => { f.keywords.value = S.keywords.join('\n'); }, read: f => ({keywords: f.keywords.value.split(/[\n,]+/)})}});
+const drawNoiseForm = board('#f-noise', {fns: () => ['clean'], done: 'Noise cleanup saved', extra: {fill: () => {}, read: () => ({})}});
+const drawNoise = async () => { await drawNoiseForm(); noiseNow(last.noise); };
+function noiseNow(n) {
+  const p = $('#noise-now'); p.hidden = n.step === 'off'; const left = n.waiting && n.left > 90 ? `, about ${Math.round(n.left / 60)} minutes of work` : '';
+  p.className = n.step === 'error' ? 'err' : 'hint';
+  p.textContent = n.step === 'error' ? n.error : n.step === 'download' ? 'Downloading the filter' + (n.count ? `, ${Math.round(n.count[0] / n.count[1] * 100)}%` : '') + '. This happens once.'
+    : (n.waiting ? `${n.waiting} recording${n.waiting > 1 ? 's' : ''} waiting${left}.` : 'Up to date.') + (n.speed ? ` This computer needs ${n.speed < .1 ? 'less than 0.1' : 'about ' + n.speed.toFixed(1)} seconds for each second of audio.` : '') + (n.speed > .9 ? ' That is too slow to keep up with a busy channel.' : '');
+}
+setInterval(guard(async () => { if (!document.hidden && !$('#app').hidden && page === 'settings' && showing() === 'noise' && me.admin) noiseNow(last.noise = await api('noise')); }), 4000);
 const wordsOn = () => last.alerts.some(p => p.on && p.tone_words && !p.short); // the words after a tone-out need the speech model too
 const textOn = () => Object.values(S.watch || {}).some(w => [w, ...Object.values(w.tgs || {})].some(r => r.text || r.recap && last.claude.on)) || wordsOn();
 const drawTextForm = board('#f-texts', {fns: () => last.claude.on ? ['text', 'recap'] : ['text'], done: 'Transcript settings saved',

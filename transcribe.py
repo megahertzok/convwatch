@@ -100,7 +100,7 @@ def fast():
 PIECE, SLOW = 4 << 20, 150_000  # bytes, and bytes a second
 
 
-def fetch(item, url, dest):
+def fetch(item, url, dest, state=state):
     """Several connections at once, from two places if there are two. A crawling connection is dropped and picked up elsewhere,
     and what arrived is kept, also across restarts."""
     size, part, notes = item["bytes"], dest + ".part", dest + ".part.json"
